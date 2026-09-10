@@ -138,9 +138,9 @@ $env:PATH = "$PWD\bin;$env:PATH"          # this session only
 #    change outside this repo, so make it deliberately, not by paste.
 #    fleet resolves its own location -- the clone may live anywhere.
 
-# 2. Check WHICH fleet you are about to configure, then render the hook wiring
-fleet home                                 # must print the clone you just cd'd into
-fleet init                                 # writes <FLEET_HOME>\state\worker-settings.json
+# 2. Create this clone's fleet home -- `init` acts on the directory you STAND IN
+fleet home                                 # what every OTHER command will act on
+fleet init                                 # writes .\state\fleet.json + .\state\worker-settings.json
 
 # 3. Install the plugin (manager skill + /fleet:* commands; registers no hooks)
 claude plugin marketplace add C:\path\to\this\clone   # the directory form -- the one verified here
@@ -155,14 +155,20 @@ fleet init --statusline
 fleet doctor
 ```
 
-> **Step 2's `fleet home` is not ceremony.** `fleet` acts on the home behind whichever `fleet` shim
-> your PATH resolves to; the clone you are standing in has nothing to do with it. **PATH order
-> decides** — step 1 prepends your new clone, so it wins for the rest of that shell; but in a later
-> shell where you have not re-run step 1, an older fleet clone can come first, and a bare
-> `fleet init` would configure *that* home. A leftover `FLEET_HOME` redirects it too, even when PATH
-> is perfect. `fleet home` is read-only and tells you which home every command will act on. If it
-> prints something other than your new clone, check PATH **and** check `FLEET_HOME` before running
-> `fleet init` — either one can point you at another home.
+> **`fleet init` acts on the directory you stand in; every other verb does not.** Since 2026-09-10
+> `fleet init` creates a fleet home *here* — `state/fleet.json` plus `state/worker-settings.json` in
+> your current directory — so step 2 configures the clone you just made even if PATH or `FLEET_HOME`
+> point elsewhere. It adds nothing to `~/.claude/fleet-homes.list`; that append is irreversible and
+> `fleet homes --add` is the verb for it, which `init` prints for you.
+>
+> **Step 2's `fleet home` is still not ceremony, for everything after it.** Every *other* verb acts
+> on the home behind whichever `fleet` shim your PATH resolves to; the clone you are standing in has
+> nothing to do with it. **PATH order decides** — step 1 prepends your new clone, so it wins for the
+> rest of that shell; but in a later shell where you have not re-run step 1, an older fleet clone can
+> come first. A leftover `FLEET_HOME` redirects it too, even when PATH is perfect. `fleet home` is
+> read-only and tells you which home every command will act on. If it prints something other than
+> your new clone, check PATH **and** check `FLEET_HOME` — either one can point you at another home,
+> and creating a home does not make it the one you resolve.
 
 Then open a Claude Code session and say *"become the fleet manager"* — or run **`/fleet:overview`**, which is a slash command and so triggers deterministically — and spawn your first worker.
 
@@ -172,7 +178,7 @@ One thing this quickstart cannot do for you, and one caveat on step 3. The whole
 
 | Command | Purpose |
 |---|---|
-| `fleet init` | Render machine-local `worker-settings.json` from the template |
+| `fleet init` | Create a fleet home in the current directory — `state/fleet.json` + machine-local `worker-settings.json` |
 | `fleet spawn` | Spawn a new worker session |
 | `fleet status` | Show the worker status table |
 | `fleet peek` | Digest of the last few substantive transcript records (works mid-turn) |

@@ -45,8 +45,8 @@ git clone https://github.com/exPardus/fleet.git
 cd fleet
 $env:PATH = "$PWD\bin;$env:PATH"          # this session only
 
-# 2. Check which fleet you just put in charge, THEN render the hook wiring
-fleet home                                 # must print the clone you are standing in
+# 2. Create this clone's fleet home -- `init` acts on the directory you STAND IN
+fleet home                                 # what every OTHER command will act on
 #    (fills in this machine's Python path + FLEET_HOME; nothing machine-specific is committed)
 fleet init
 
@@ -69,17 +69,24 @@ fleet init --statusline
 > the way you normally would. `setx` is the scriptable form, and it edits your machine-wide user
 > environment — a change outside this repo, worth making deliberately rather than by paste.
 
-> **Step 2's `fleet home` is the step that stops the worst mistake.** Two things decide which home
-> you get, and neither of them is your current directory. First, **PATH order**: `fleet` resolves its
-> home from the location of the `fleet.py` behind whichever shim PATH finds first, so step 1's
+> **`fleet init` acts on the directory you stand in; every other verb does not.** Since 2026-09-10
+> (operator ruling G-K5) `fleet init` creates a fleet home *here* — it writes `state/fleet.json` and
+> `state/worker-settings.json` into your current directory, so step 2 configures the clone you just
+> made even if PATH or `FLEET_HOME` still point somewhere else. That closes the mistake this box used
+> to warn about: typing `fleet init` against the wrong home had happened here and cost a real
+> incident.
+>
+> **The warning still applies to everything after step 2.** Two things decide which home the OTHER
+> verbs get, and neither of them is your current directory. First, **PATH order**: `fleet` resolves
+> its home from the location of the `fleet.py` behind whichever shim PATH finds first, so step 1's
 > prepend puts your new clone in front for the rest of that shell, and a different fleet clone wins
 > only when it comes first — which is exactly what happens in a later shell where you have not re-run
 > step 1. Second, **`FLEET_HOME`**: an environment variable left over from an earlier install
-> overrides that PATH answer, even when PATH is perfect. Standing inside your new clone settles
-> neither. Typing `fleet init` against the wrong home has happened here and cost a real incident.
-> `fleet home` is read-only, takes no lock, and prints the home every following command will act on.
-> If the answer is not the clone you just made, check PATH **and** check `FLEET_HOME` — either can
-> point you at another home; the full resolution order is a few paragraphs below.
+> overrides that PATH answer, even when PATH is perfect. `fleet home` is read-only, takes no lock,
+> and prints the home every following command will act on. If the answer is not the clone you just
+> made, check PATH **and** check `FLEET_HOME` — either can point you at another home; the full
+> resolution order is a few paragraphs below. **A home you just created is not automatically the
+> home you resolve**, and `fleet init` tells you the command that lists it on this machine.
 
 > **Step 3's argument is a directory path to your clone** — the source form a working install
 > reports (`claude plugin marketplace list` → `Source: Directory (...)`), and the only form verified
@@ -109,10 +116,11 @@ For an ordinary user, priority 2 never fires and `FLEET_HOME` behaves exactly as
 claimed by the registry that launched it, so priority 2 answers first and `FLEET_HOME` is silently
 ignored. If you are scripting against a specific home — and especially if you are testing a second
 clone from inside a fleet-managed session — use `--fleet-home <PATH>`, which outranks both. Note
-that `--fleet-home` requires an *initialized* home, meaning one whose `state/fleet.json` exists;
-`fleet init` writes `worker-settings.json` and does **not** create the registry, which appears on
-the first spawn. A freshly `init`-ed home will therefore be rejected as `not_initialized` until a
-worker has been spawned into it.
+that `--fleet-home` requires an *initialized* home, meaning one whose `state/fleet.json` exists.
+**Since 2026-09-10 `fleet init` creates that file**, so a freshly `init`-ed directory is accepted
+straight away. (It did not before: `init` wrote `worker-settings.json` only and the registry
+appeared on the first spawn, so a fresh home was rejected as `not_initialized` until a worker had
+been spawned into it. Older lane reports and briefs describe that world.)
 
 > **Priority 2's search space is machine-wide, not clone-scoped — and this matters if you are using
 > a second clone as a safety fence.** It is every home in `~/.claude/fleet-homes.list` (the file
@@ -125,14 +133,23 @@ worker has been spawned into it.
 > override that wins unconditionally. If you are relying on which clone you invoked, check
 > `fleet homes` first, and confirm with `fleet home` run exactly the way the real command will be.
 
-Step 2 writes exactly one file, and tells you where:
+Step 2 creates the home you are standing in, and tells you what it wrote:
 
 ```console
 $ fleet init
-fleet init: wrote C:\proga\claude-fleet\state\worker-settings.json
-  python:      C:/Users/you/AppData/Local/Programs/Python/Python313/python.exe
-  fleet home:  C:/proga/claude-fleet
+fleet init: initialized home /home/you/proga/claude-fleet
+  registry:    /home/you/proga/claude-fleet/state/fleet.json
+  settings:    /home/you/proga/claude-fleet/state/worker-settings.json
+  python:      /usr/bin/python3.12
+  homes list:  /home/you/.claude/fleet-homes.list (not listed -- nothing was appended)
+  to list it:  fleet homes --add /home/you/proga/claude-fleet
+               -- that append is permanent; the list is append-only and only `fleet homes --retire` folds it out.
 ```
+
+The last two lines are the deliberate half: `fleet init` creates a home and **never** adds it to the
+machine-wide list, because that append is irreversible. On a machine running one fleet you do not
+need it. Run `fleet homes --add` when you want a second fleet to show up in `fleet homes` and in the
+statusline's home tag.
 
 Confirm the wiring is healthy any time:
 
@@ -273,7 +290,7 @@ For dependent or review-style work (one worker builds, another attacks the diff)
 
 | Command | Purpose |
 |---|---|
-| `fleet init` | Render machine-local `worker-settings.json` (add `--statusline`) |
+| `fleet init` | Create a fleet home in the current directory — `state/fleet.json` + machine-local `worker-settings.json` (add `--statusline`) |
 | `fleet spawn` | Spawn a new worker session |
 | `fleet status` | Worker status table |
 | `fleet peek` | Digest of the last few substantive transcript records (works mid-turn) |

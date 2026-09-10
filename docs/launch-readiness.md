@@ -23,6 +23,11 @@ what is below:
 - **A bare `fleet init` configures whatever fleet is already on your PATH, not the clone you are
   standing in.** Measured: from a fresh clone in temp, `fleet home` printed `C:/proga/claude-fleet`.
   This is the 2026-07-29 incident class, reachable by following the published quickstart exactly.
+  **CLOSED 2026-09-10** by operator ruling G-K5 item (2), lane `w63-initrepo`: `fleet init` now
+  creates the home in the **working directory**, so a fresh clone configures itself whatever PATH
+  says. The finding above is left standing as the measurement that motivated it. The other two
+  blockers in this list are unaffected, and `fleet home` still answers with the PATH/`FLEET_HOME`
+  home for every verb that is not `init`.
 - **The quickstart's PATH step is a comment, not a command**, so on a machine with no prior fleet
   the walkthrough dies at step 2 with `CommandNotFoundException`.
 - **`FLEET_HOME` is silently ignored inside a fleet-launched session** — the session-id lookup

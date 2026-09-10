@@ -109,6 +109,26 @@ becomes usable on that home by initialising it. That is why the stanza above spl
 instead of naming one idiom: the flag for homes that already exist, the env-plus-sid-removal for
 homes that do not, and `fleet home` as the gate in both.
 
+> **HALF OF THIS IS DISCHARGED AS OF 2026-09-10, and the half that remains is the half that
+> matters.** `fleet init` DOES create `state/fleet.json` now — in the working directory, per
+> operator ruling G-K5 Reading A, built by lane `w63-initrepo` — so a fresh temp dir becomes an
+> initialized home in one command and `--fleet-home <that dir>` is accepted from the next command
+> on. The two-step idiom for a lane that needs its own home is:
+>
+> ```
+> mkdir -p <fresh temp dir>
+> cd <fresh temp dir> && env -u CLAUDE_CODE_SESSION_ID fleet init
+> env -u CLAUDE_CODE_SESSION_ID fleet --fleet-home <fresh temp dir> home
+> ```
+>
+> **What is NOT discharged: unsetting `CLAUDE_CODE_SESSION_ID` is still the working fence**, and
+> the table above still holds unchanged. `fleet init` picks its target from the working directory,
+> but every *other* verb still resolves through §5, where a lane's sid outranks the env var. Two
+> further facts a brief must not lose: bare `fleet init` **appends nothing** to
+> `~/.claude/fleet-homes.list`, so a lane's temp home stays invisible to the machine's population
+> (which is what keeps it from arming the multi-fleet guard for everyone else) — and a home created
+> this way is still not the home the lane RESOLVES, because Reading B was not built.
+
 **SUPERSEDED IN PART 2026-09-09 by multi-fleet slice (b) — `fleet init --home <PATH>` now exists
 and is exactly the missing step.** Everything above stays true of BARE `fleet init`, which still
 writes only `state/worker-settings.json`; what changed is that there is now a verb whose contract

@@ -7,9 +7,12 @@ WHAT THE VERB IS FOR. §Definitions makes an initialized home *"a directory whos
 before this slice NOTHING on the CLI could produce one deliberately:
 `--fleet-home <fresh dir>` refuses `not_initialized`, `fleet homes --add` refuses
 the same and says *"lists an existing fleet home and never creates one"*, and
-bare `fleet init` writes `state/worker-settings.json` only -- the registry
+bare `fleet init` wrote `state/worker-settings.json` only -- the registry
 appeared on the first `save_registry`, i.e. as a side effect of the first spawn.
-So a second home could not be brought into existence except by using it.
+So a second home could not be brought into existence except by using it. (G-K5
+item (2), 2026-09-10: the BARE form creates a home too now, in the working
+directory. What is still this verb's alone is the machine-list append --
+`tests/test_init_in_repo.py` carries that split.)
 §Definitions answers that in its own sentence: *"verbs whose contract is creation
 (`init --home`) create"*.
 
@@ -314,18 +317,36 @@ class TestTheVerbCannotBeDeadlockedByTheResolver:
         assert rc == 0, out.err
         assert fleet.home_is_initialized(target)
 
-    def test_bare_init_still_takes_the_order_at_the_terminus(
-            self, monkeypatch, capsys, initialized, sandboxed_list):
-        """THE HALF THE EXEMPTION MUST NOT EAT. Bare `fleet init` writes into
-        the home §5 resolved, so at the terminus it must still refuse: there is
-        no home to write into. A whole-verb exemption would have silently
-        changed this."""
+    def test_the_bare_form_creates_at_the_terminus_INSTEAD_of_refusing(
+            self, monkeypatch, capsys, initialized, sandboxed_list, tmp_path):
+        """SUPERSEDED IN PLACE by G-K5 item (2), operator ruling 2026-09-10
+        (Reading A), and kept rather than deleted because the behaviour it
+        pinned is what any pre-2026-09-10 lane report describes.
+
+        IT USED TO READ: *"THE HALF THE EXEMPTION MUST NOT EAT. Bare `fleet
+        init` writes into the home §5 resolved, so at the terminus it must
+        still refuse: there is no home to write into. A whole-verb exemption
+        would have silently changed this."* The premise -- that the bare form
+        writes into the home §5 resolved -- is what the ruling changed. The
+        bare form now NAMES its target, the working directory, so at the
+        terminus there is always a home to write into and refusing there was a
+        deadlock on precisely the fresh box the verb exists to populate.
+
+        WHAT THE CLASS STILL PROTECTS IS UNCHANGED: `init` is still not in
+        `TERMINUS_EXEMPT_VERBS`, because `machine_exempting_flags` must run
+        first for `--home` + `--fleet-home` to be REFUSED rather than resolved.
+        The full contract lives in `tests/test_init_in_repo.py`; this is the
+        one assertion that belongs next to the exemption it used to bound."""
         monkeypatch.setattr(fleet, "FLEET_HOME", fleet.INSTALL_ROOT)
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        monkeypatch.chdir(repo)
         sandboxed_list.write_text(
             f"{fleet.home_identity(initialized('L'))}\n", encoding="utf-8")
+        assert fleet.resolve_home()["step"] is None, "the fixture is not at the terminus"
         rc, out = _run(["init"], monkeypatch, capsys)
-        assert rc == 1
-        assert "no home" in (out.err + out.out).lower()
+        assert rc == 0, out.err
+        assert fleet.home_is_initialized(repo)
 
     def test_it_runs_on_an_armed_machine_resolved_by_the_legacy_default(
             self, monkeypatch, capsys, fresh, initialized, sandboxed_list):

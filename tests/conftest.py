@@ -73,6 +73,55 @@ def _never_touch_the_real_home(tmp_path_factory, monkeypatch):
                         lambda: sandbox / ".claude" / "fleet-homes.list")
 
 
+@pytest.fixture(autouse=True)
+def _never_init_a_home_into_the_checkout(monkeypatch):
+    """Refuse `fleet init` when the home it would CREATE is this repository.
+
+    G-K5 item (2) (operator ruling 2026-09-10) made `fleet init` create a fleet
+    home in the WORKING DIRECTORY, and pytest's working directory is the
+    checkout. MEASURED the hour the item was built: two existing tests drove
+    `fleet.main(["init"])` to rc 0 without chdir'ing and left
+    `state/fleet.json` + `state/worker-settings.json` in the repo -- and
+    NEITHER WENT RED, because `state/` is gitignored and both tests assert on
+    `instance_settings_path()`, which the suite points at a tmp home. One of
+    them, `test_main_dispatches_init_command`, passed while writing nowhere
+    near the thing it was asserting.
+
+    That is worse than litter on a checkout that IS a live fleet home -- which
+    this one is -- because an empty `{"workers": {}}` registry dropped on it
+    makes `home_is_initialized` answer True for a directory nothing spawned
+    into, and §5 steps 3/4 resolve against exactly that predicate.
+
+    IT WRAPS THE WRITER, NOT THE CWD LOOKUP, AND THE FIRST DRAFT DID THE
+    OPPOSITE. Wrapping `_init_cwd_target` put the refusal in
+    `apply_resolved_home`, which runs BEFORE dispatch -- so it fired for the two
+    `tests/test_supervisor_gate.py` drives whose whole point is that §7's gate
+    refuses `init` before it writes anything. Those tests were never polluting
+    and the guard called them defects: a guard that reddens correct tests gets
+    deleted, and takes the real protection with it. The write is the hazard, so
+    the write is what is guarded, and both FORMS of the verb go through this one
+    function.
+
+    A CHDIR FIXTURE WOULD HAVE BEEN THE WRONG SHAPE TOO: `fleet index` and the
+    collaborator-install tests read the real repo from the real CWD, so moving
+    every test would break the ones that are correct today."""
+    import fleet
+    repo = Path(fleet.__file__).resolve().parents[1]
+    real = fleet._write_new_home_state
+
+    def guarded(target, template_text):
+        resolved = Path(target).resolve()
+        if resolved == repo or repo in resolved.parents:
+            raise AssertionError(
+                f"`fleet init` was driven with its target inside the checkout "
+                f"({resolved}) -- it would create a fleet home there. "
+                f"`monkeypatch.chdir(tmp_path)` first (or point `--home` at a "
+                f"tmp dir); see tests/test_init_in_repo.py.")
+        return real(target, template_text)
+
+    monkeypatch.setattr(fleet, "_write_new_home_state", guarded)
+
+
 # ---------------------------------------------------------------------------
 # THE SUBPROCESS HALF OF THE SAME SEAM. The fixture above is IN-PROCESS ONLY.
 # ---------------------------------------------------------------------------

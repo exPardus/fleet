@@ -278,11 +278,21 @@ class TestCmdInit:
         assert rc == 0
         assert fleet.instance_settings_path().exists()
 
-    def test_main_dispatches_init_command(self, isolated_home):
+    def test_main_dispatches_init_command(self, isolated_home, tmp_path,
+                                          monkeypatch):
+        """G-K5 item (2), 2026-09-10: through `main()` the verb's target is the
+        WORKING DIRECTORY, so this chdirs and asserts on the home it creates
+        there. It used to assert `instance_settings_path()` -- the tmp home the
+        fixture had already provisioned -- which MEASURED green while the run
+        wrote its real output into the checkout."""
         fleet.template_settings_path().write_text(_TEMPLATE_JSON, encoding="utf-8")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        monkeypatch.chdir(repo)
         rc = fleet.main(["init"])
         assert rc == 0
-        assert fleet.instance_settings_path().exists()
+        assert (repo / "state" / "worker-settings.json").exists()
+        assert fleet.home_is_initialized(repo)
 
     def test_main_dispatches_resume_limited_command(self, isolated_home, monkeypatch):
         # UL1 (item 11 / F31): main() routes `resume-limited` to

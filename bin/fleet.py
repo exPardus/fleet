@@ -911,12 +911,12 @@ def _quarantine_artifacts() -> list:
     registry is always newer -- an "artifact newer than the registry"
     comparison would never fire on the recreation bypasses it exists to stop.
 
-      * `_sweep_husks` (:11723) -- a rename can hide live worker records from
+      * `_sweep_husks` (:11939) -- a rename can hide live worker records from
         the roster sweep, so a thin registry would rm sessions it still owns.
-      * `_doctor_check_autoclean` (:12883) -- a lingering artifact means the
+      * `_doctor_check_autoclean` (:13099) -- a lingering artifact means the
         sweep above is refusing itself, which is how a bricked sweep reads
         green-and-fresh.
-      * `_require_claim_holder`'s §9 arm (:17616) -- the legacy upgrade mints
+      * `_require_claim_holder`'s §9 arm (:17832) -- the legacy upgrade mints
         generation 1 on bare sid equality, so it needs the registry that
         cleared it to be COMPLETE, not merely readable. See there.
 
@@ -932,7 +932,7 @@ def _quarantine_artifacts() -> list:
         §6.5 worker-turn gate, which refuses on `True` alone, so poisoning a
         HEALTHY read here would let a real worker turn through §6.5 -- closing
         the §9 door by opening a wider one. Rule 1 lives at the §9 arm instead.
-      * `_identity_abstention_note` (:17337) -- the same distinction, in words,
+      * `_identity_abstention_note` (:17553) -- the same distinction, in words,
         because the generic note names `fleet doctor` and doctor is what MADE
         this state.
       * `_read_registry_readonly` (:4074) -- the VIEW surface's copy of the same
@@ -941,7 +941,7 @@ def _quarantine_artifacts() -> list:
         a never-initialised box prints, so the two states were not
         distinguishable from the read surface at all. A `Path.glob` is a read,
         so this costs the views doctrine nothing.
-      * `_doctor_check_registry` (:13421) -- doctor graded only on whether the
+      * `_doctor_check_registry` (:13637) -- doctor graded only on whether the
         LOADER RAISED, and the loader returns `{"workers": {}}` for a missing
         file, so the row called a renamed-away path *"is readable"* and doctor
         exited 0 with every row green (P1-12). A bare absence stays a PASS: no
@@ -953,8 +953,8 @@ def _quarantine_artifacts() -> list:
     these two only spell the filename, because an operator cannot restore a file
     whose name they were never told.
 
-      * `_print_snapshot_table` (:7608) -- `fleet status --stale-ok`.
-      * `_tombstone_releasing_body` (:17773) -- `sup-release`, whose registry
+      * `_print_snapshot_table` (:7824) -- `fleet status --stale-ok`.
+      * `_tombstone_releasing_body` (:17989) -- `sup-release`, whose registry
         arm previously swallowed the quarantined case in silence.
 
     The operator clears the artifact (after restoring what it holds), which
@@ -3110,7 +3110,7 @@ def _acting_worker_identity(sid=None, registry=None) -> dict:
     -- reads `ok` while MISSING every record the artifact holds, and the §9 arm
     read that thinness as an affirmative *"you are provably not a worker"*. The
     presence-only refusal that closes it lives in `_require_claim_holder`
-    (`:17616`), where it costs the §6.5 gate nothing.
+    (`:17832`), where it costs the §6.5 gate nothing.
 
     An artifact can also outlive its incident by days -- `_sweep_husks` tells the
     operator to restore the file first and delete the artifact second -- so that
@@ -4177,17 +4177,26 @@ def home_is_initialized(home) -> bool:
     §5 step 1's `--fleet-home` validation (*"resolve, `is_dir`, initialized"*),
     and the `fleet homes` view's rendered state word.
 
-    NOTE THE RATIFIED CONSEQUENCE, which is surprising and is pinned rather than
-    softened: `fleet init` writes `state/worker-settings.json` and does NOT
-    create `state/fleet.json` (the registry appears on the first
-    `save_registry`), so a home that has been `fleet init`-ed but never spawned
-    into is NOT initialized by this definition. That is the spec's call, and it
-    is why BARE `fleet init` still does not make a home initialized -- slice (b)
-    did not change that line. The verb whose contract is creation is
-    `init --home` (BUILT 2026-09-09), and it is the one that must leave a home
-    satisfying this predicate before listing it: `_init_named_home` re-reads
-    this predicate off the disk between writing the registry and appending to
-    the machine list, and refuses the append if it is still False."""
+    THE RATIFIED CONSEQUENCE THIS DOCSTRING USED TO PIN IS DISCHARGED, and the
+    superseded text is kept because it is what a reader of any older lane report
+    will have in mind. It said: *"`fleet init` writes `state/worker-settings
+    .json` and does NOT create `state/fleet.json` (the registry appears on the
+    first `save_registry`), so a home that has been `fleet init`-ed but never
+    spawned into is NOT initialized by this definition ... it is why BARE
+    `fleet init` still does not make a home initialized -- slice (b) did not
+    change that line."* G-K5 item (2) (operator ruling 2026-09-10, Reading A)
+    is what changed it: BOTH forms of the verb now create the registry through
+    `_write_new_home_state`, so a directory `fleet init` has run in satisfies
+    this predicate before anything has ever spawned into it. §Definitions is
+    untouched -- the DEFINITION of an initialized home is the same sentence it
+    always was; what moved is which verbs produce one.
+
+    The verb whose contract is creation is now EITHER form. `init --home` (BUILT
+    2026-09-09) is still the one that must leave a home satisfying this
+    predicate before LISTING it: `_init_named_home` re-reads this predicate off
+    the disk between writing the registry and appending to the machine list, and
+    refuses the append if it is still False. The bare form lists nothing, so it
+    has no such re-read to do."""
     return read_registry_at(home)[0]
 
 
@@ -4582,11 +4591,22 @@ TERMINUS_EXEMPT_VERBS = ("homes",)
 
 # ...AND THE SAME EXEMPTION AT FLAG GRANULARITY (multi-fleet slice (b)).
 #
-# `init` cannot join the tuple above: bare `fleet init` renders
-# `state/worker-settings.json` into the home §5 resolved for it, so it acts on a
-# home like every other verb and must keep the order. `fleet init --home <PATH>`
-# does not -- it NAMES the home it creates, and its second effect is on
-# `~/.claude/fleet-homes.list`, which belongs to the machine.
+# `init` cannot join the tuple above, and the reason has CHANGED WITHOUT
+# CHANGING THE ANSWER (G-K5 item (2), operator ruling 2026-09-10). It used to be
+# that bare `fleet init` rendered `state/worker-settings.json` into the home §5
+# resolved for it, so it acted on a home like every other verb and had to keep
+# the order. It no longer does -- the bare form NAMES its target too, the
+# working directory, and `apply_resolved_home` returns for it one screen below
+# this table on exactly that ground. What keeps `init` out of the whole-verb
+# tuple is the OTHER arm: that tuple's members skip the order with their
+# `--fleet-home` still applied, and `machine_exempting_flags` has to run first
+# so that `--home` + `--fleet-home` is REFUSED rather than silently resolved.
+# A whole-verb entry would make that refusal unreachable.
+#
+# `fleet init --home <PATH>` is the form this map exists for: it names the home
+# it creates, and its second effect is on `~/.claude/fleet-homes.list`, which
+# belongs to the machine. The bare form's second effect is nothing at all --
+# it appends to no machine list, which is why it stays ORDINARY.
 #
 # WITHOUT THIS THE VERB DEADLOCKS ON ITS OWN REMEDY, which is the defect
 # `TERMINUS_EXEMPT_VERBS` above was minted for, one verb later. Both blocking
@@ -5127,9 +5147,23 @@ VERB_EFFECT_TIERS = ("ordinary", "disruptive", "destructive")
 #     ruling too: 2026-08-10, `docs/OPERATOR-GATES.md` `## Settled`, *"split
 #     `init` the same way. `init --home` is a second writer of the same
 #     machine-global `fleet-homes.list` whose append E2 already ruled
-#     irreversible."* Bare `fleet init` renders `state/worker-settings.json` into
-#     the home §5 already resolved and touches nothing outside it -- the same
-#     read/write asymmetry `homes` has, with the write behind a flag.
+#     irreversible."* Bare `fleet init` touches nothing outside ONE home -- the
+#     same read/write asymmetry `homes` has, with the write behind a flag.
+#
+#     THE RESIDUAL SURVIVES G-K5 ITEM (2) (operator ruling 2026-09-10) AND IS
+#     THE REASON THAT ITEM COULD BE BUILT AT ALL. That ruling moved the bare
+#     form's target from *"the home §5 already resolved"* to the working
+#     directory and made it create `state/fleet.json` there, so the clause this
+#     comment used to carry -- *"renders `state/worker-settings.json` into the
+#     home §5 already resolved"* -- is superseded. What is NOT superseded is the
+#     tier, because the tier tracks the machine-global append and the bare form
+#     still makes none: E2 is about `~/.claude/fleet-homes.list`, not about how
+#     many files a verb writes inside one home. Had the bare form been made to
+#     append, E2 would have promoted it to DESTRUCTIVE, and a destructive bare
+#     `init` refuses on any armed machine without `--fleet-home` -- a flag that
+#     cannot name a home being created. The conservative branch is what keeps
+#     the ruling's own verb usable; `_report_home_membership` carries the
+#     question the operator should confirm.
 VERB_EFFECT_RESIDUAL = {"doctor": "ordinary", "sup-decision": "ordinary",
                         "homes": "ordinary", "init": "ordinary"}
 
@@ -5500,6 +5534,44 @@ def apply_resolved_home(args, flag=None) -> int:
                 f"(docs/specs/multi-fleet.md §5 step 1) and `{exempting[0]}` "
                 f"creates one. Drop `{_GLOBAL_HOME_FLAG}`. Nothing was "
                 f"written.")
+        return None
+
+    # G-K5 ITEM (2), OPERATOR RULING 2026-09-10, READING A: *"fleet init can be
+    # done per repo and will init fleet into that repo and create a fleet home
+    # there."* The BARE form is a CREATION verb too now, and like every creation
+    # verb it NAMES the directory it acts on -- here, the working directory --
+    # so §5's order has no question left to answer for it.
+    #
+    # THE CHOICE IS MADE HERE RATHER THAN INSIDE `cmd_init`, FOR TWO REASONS.
+    # This is already the one function that decides which home an invocation
+    # acts on, and keeping the decision here means a DIRECT `cmd_init(args)`
+    # call -- the unit tests' shape, and any future in-process caller -- still
+    # writes into `FLEET_HOME` rather than into whatever directory the process
+    # happens to stand in. `init_target` is stamped on the namespace instead of
+    # assigned to the module global for the same reason `--home` does not
+    # assign it: §7's supervisor gate must keep arming on the AMBIENT home (the
+    # one §5 resolved), never on the home being created, which has no
+    # supervisor by construction.
+    #
+    # THE FLAGGED FORMS FALL THROUGH ON PURPOSE. `--home` was handled by
+    # `machine_exempting_flags` above. `--fleet-home` still takes the whole
+    # order below, so step 1's validation and the flag/lookup disagreement
+    # witness both survive and `fleet --fleet-home <H> init` keeps meaning what
+    # it has always meant -- render H's instance settings -- rather than being
+    # silently ignored by a verb that had already picked CWD.
+    #
+    # RETURNING EARLY SOFTENS NOTHING. Bare `init` is RATIFIED ORDINARY (§5's
+    # ordinary row; `VERB_EFFECT_RESIDUAL["init"]`), and `_apply_wrong_home_
+    # guard` does nothing whatsoever for an ordinary verb -- it prints for
+    # disruptive and refuses for destructive. The only arm this skips is the
+    # TERMINUS refusal, and skipping it is the point: a fresh box has no
+    # initialized home, so the verb whose whole contract is to create one was
+    # refusing because none existed. That is `TERMINUS_EXEMPT_FLAGS`'s own
+    # argument -- *"a guard that eats its own remedy is a deadlock with a
+    # friendly message"* -- reaching the bare form on the day the bare form
+    # became a creation verb.
+    if command == "init" and getattr(args, "home", None) is None and flag is None:
+        args.init_target = _init_cwd_target()
         return None
 
     res = resolve_home(flag=flag)
@@ -6796,10 +6868,15 @@ def cmd_knowledge(args) -> int:
 # and before this verb nothing on the CLI could produce one on purpose:
 # `--fleet-home <fresh dir>` refuses `not_initialized` (`validate_named_home`),
 # `homes --add` refuses the same and says so in its own words (*"lists an
-# existing fleet home and never creates one"*), and bare `fleet init` writes
+# existing fleet home and never creates one"*), and bare `fleet init` wrote
 # `state/worker-settings.json` ONLY -- the registry appeared on the first
 # `save_registry`, i.e. on the first spawn. So a second home could not be
-# brought into existence except as a side effect of using it.
+# brought into existence except as a side effect of using it. (G-K5 item (2),
+# 2026-09-10: the bare form now creates the registry too, in the working
+# directory, through this section's own `_write_new_home_state`. The dead end
+# above is what `--home` was built for and it is genuinely closed twice over;
+# the difference that remains is the machine-list append, which is this form's
+# alone.)
 # `docs/lanes/BRIEF-TEMPLATE.md` documents the resulting dead end for lane
 # briefs; this is the verb that ends it.
 #
@@ -6814,6 +6891,34 @@ def cmd_knowledge(args) -> int:
 # file writes live in `_write_new_home_state` (no list symbol anywhere in it),
 # and `_init_named_home` composes them and writes nothing itself.
 # ---------------------------------------------------------------------------
+
+
+def _init_cwd_target() -> Path:
+    """The home BARE `fleet init` creates: the working directory, resolved.
+
+    G-K5 item (2), operator ruling 2026-09-10 (Reading A). This is the whole of
+    what the ruling adds to the resolution picture, and it is deliberately NOT
+    part of it: `resolve_home` still never reads the working directory, so no
+    OTHER verb reaches a different home because of where a shell stands. Only
+    the creation verb's DEFAULT TARGET moved, which is `docs/OPERATOR-GATES.md`
+    G-K5's Reading A without any of Reading B's three collisions.
+
+    RESOLVED, for `_home_to_create`'s reason one function down: a home identity
+    is compared and printed, and an unresolved CWD (a symlinked checkout, a
+    `..`-bearing shell path) would make one directory answer to two spellings.
+
+    IT DOES NOT `mkdir`, and it cannot: `Path.cwd()` exists by construction.
+    What it can fail on is a working directory that has been DELETED out from
+    under the shell, which `Path.cwd()` raises `FileNotFoundError` for -- a
+    refusal with the actual cause in it beats a traceback out of `main()`."""
+    try:
+        return Path.cwd().resolve()
+    except (OSError, ValueError) as exc:
+        raise FleetCliError(
+            f"`fleet init` creates a fleet home in the current directory and "
+            f"this process has no readable current directory ({exc}). Nothing "
+            f"was created. `cd` somewhere that exists, or name the home "
+            f"explicitly with `fleet init --home <PATH>`.")
 
 
 def _home_to_create(text) -> Path:
@@ -6969,6 +7074,55 @@ def _record_home_on_this_machine(target: Path) -> tuple:
     return ident, True
 
 
+def _report_home_membership(target: Path) -> None:
+    """Say whether the home bare `fleet init` just created is a MEMBER of
+    `~/.claude/fleet-homes.list`, and name the verb that lists it. Appends
+    nothing, ever.
+
+    THIS IS THE CONSERVATIVE HALF OF G-K5 READING A, AND IT IS A DECISION
+    RATHER THAN AN OMISSION. The ruling says the bare verb *"will init fleet
+    into that repo and create a fleet home there"*; §Definitions makes CREATING
+    a home exactly *"a directory whose `state/fleet.json` exists and parses"*,
+    which the caller has just done. LISTING it on the machine is a different
+    act, ruled separately and ruled irreversible: E2 (operator, 2026-08-08 and
+    again 2026-08-10) puts every append to `~/.claude/fleet-homes.list` in the
+    DESTRUCTIVE tier because *"an irreversible append IS an irreversible
+    effect"* and only the fold reverses one. An `init` that appended would
+    therefore have to be destructive, and a DESTRUCTIVE bare `init` on this
+    machine -- which is armed, two homes listed -- refuses at
+    `_apply_wrong_home_guard` without `--fleet-home`, a flag that structurally
+    cannot name a home you are about to create. So the appending reading does
+    not merely cost more, it does not compose: it turns the ruling's own verb
+    into a refusal on the first machine that has two fleets.
+
+    WHAT THE OPERATOR SHOULD CONFIRM (carried in `docs/lanes/w63-initrepo.md`,
+    not decided here): whether *"create a fleet home there"* was meant to
+    include the machine-list append. If it was, the append belongs behind an
+    explicit flag on the bare form -- NOT behind the bare form itself -- so that
+    the destructive tier keeps its grip on the irreversible half.
+
+    THE MEMBERSHIP READ IS `read_homes_list`, which is *"NEVER RAISES, NEVER
+    WRITES, NEVER CREATES"* in its own words, so this cannot be the thing that
+    brings a list into existence on a single-fleet box. An unreadable list is
+    reported as unreadable rather than guessed at, for `_record_home_on_this_
+    machine`'s reason one function up: membership that cannot be read is not
+    membership that is absent."""
+    ident = home_identity(target)
+    listed = read_homes_list()
+    if listed["reason"] == "unreadable":
+        print(f"  homes list:  {listed['path']} (unreadable -- membership "
+              f"unknown, and nothing was appended)")
+        return
+    if ident in listed["members"]:
+        print(f"  homes list:  {homes_list_path()} (already listed: {ident})")
+        return
+    print(f"  homes list:  {homes_list_path()} (not listed -- nothing was "
+          f"appended)")
+    print(f"  to list it:  fleet homes --add {ident}")
+    print("               -- that append is permanent; the list is "
+          "append-only and only `fleet homes --retire` folds it out.")
+
+
 def _init_named_home(args) -> int:
     """`fleet init --home <PATH>`: the composition, and it writes nothing itself.
 
@@ -7035,19 +7189,57 @@ def _init_named_home(args) -> int:
 
 
 def cmd_init(args) -> int:
-    """`fleet init` (SPEC §14, §5 command surface): render the
-    machine-local worker-settings.json instance from the git-tracked
-    template. Idempotent -- always safe to re-run (e.g. after editing the
-    template or moving the repo); never refuses. Uses sys.executable as
+    """`fleet init` (SPEC §14, §5 command surface): CREATE A FLEET HOME IN THE
+    CURRENT DIRECTORY -- its `state/fleet.json` registry and its machine-local
+    `state/worker-settings.json`, rendered from the git-tracked template.
+    Idempotent -- always safe to re-run (e.g. after editing the template or
+    moving the repo). Uses sys.executable as
+
+    G-K5 ITEM (2), OPERATOR RULING 2026-09-10, READING A: *"fleet init can be
+    done per repo and will init fleet into that repo and create a fleet home
+    there."* Two things changed and a third deliberately did not.
+
+      * THE TARGET. The bare verb used to write into the home §5 resolved,
+        which meant that standing in a fresh clone and typing `fleet init`
+        configured *whatever fleet was already on `PATH`* -- the install
+        rehearsal's own launch blocker (`knowledge/lessons.md`, the 2026-07-29
+        incident class), reachable by following the published quickstart
+        exactly. It now writes into the directory you stand in.
+        `apply_resolved_home` stamps that as `args.init_target`; a DIRECT
+        `cmd_init(args)` call has no such stamp and keeps the old
+        `FLEET_HOME` target.
+      * WHAT IT CREATES. `state/fleet.json` as well, via the same
+        `_write_new_home_state` the `--home` form uses. Before this the verb
+        left a directory that was configured but still not an INITIALIZED home
+        by §Definitions, which is the gap this item closes.
+      * WHAT IT STILL DOES NOT DO: append to `~/.claude/fleet-homes.list`. That
+        append is RATIFIED DESTRUCTIVE (E2) and irreversible; the bare verb
+        stays RATIFIED ORDINARY and reports the membership instead. The
+        reasoning, and the question the operator should confirm, are in
+        `_report_home_membership`.
+
+    `--fleet-home <H>` IS UNCHANGED AND STILL MEANS H: only the flagless
+    invocation takes CWD, so the flag an operator typed is never ignored.
+
     {{PYTHON}} -- the absolute path of the interpreter running `fleet init`
     itself, which is what every worker turn's hook subprocess must invoke
     (hooks run outside fleet.py, spawned by `claude`, so they cannot fall
     back to a bare `py`/`python3` on PATH).
 
-    `fleet init` writes NOTHING outside the repo except `--statusline`, which
-    is what that flag is for. It once also stamped the global
-    `~/.claude/fleet-home` marker (removed 2026-07-22 with the marker's only
-    reader) and once installed a Scheduled Task under `--autoclean`.
+    `fleet init` writes NOTHING outside the home it creates except
+    `--statusline`, which is what that flag is for. It once also stamped the
+    global `~/.claude/fleet-home` marker (removed 2026-07-22 with the marker's
+    only reader) and once installed a Scheduled Task under `--autoclean`.
+
+    `--statusline` COMPOSES WITH THE CWD DEFAULT WHERE `--home` REFUSES IT, and
+    the difference is not an oversight. `--home` refuses the pair because
+    `--chain` captures the incumbent into the home §5 RESOLVED while `--home`
+    writes a different one, so the invocation would touch two homes with the
+    operator naming only one. Here the operator names neither: the statusline
+    is one machine-global setting whose renderer resolves its own home at every
+    refresh, and `--chain`'s capture belongs to THAT home, not to the one being
+    created. Both effects are aimed where they belong; the report says so out
+    loud when the two differ rather than leaving it to be discovered.
 
     THE TIMER IS RETIRED (operator ruling 2026-07-27). `--autoclean`,
     `--autoclean-interval-hours` and `--autoclean-remove` are gone, and with
@@ -7087,21 +7279,45 @@ def cmd_init(args) -> int:
             f"fleet INSTALL root (it is git-tracked source, not per-home state)"
         )
     template_text = template_path.read_text(encoding="utf-8")
-    # DATA plane for {{FLEET_HOME}}, CODE plane for {{FLEET_INSTALL}}: the
-    # rendered hook commands must name the installed scripts, while anything
-    # naming state stays with the home. Identical in the legacy layout.
-    rendered = render_worker_settings_template(
-        template_text, sys.executable, FLEET_HOME, fleet_install=INSTALL_ROOT)
 
-    instance_path = instance_settings_path()
-    instance_path.parent.mkdir(parents=True, exist_ok=True)
-    instance_path.write_text(rendered, encoding="utf-8")
+    # G-K5 item (2). `init_target` is CWD, stamped by `apply_resolved_home`;
+    # `FLEET_HOME` is the fallback for a DIRECT `cmd_init(args)` call, which
+    # never passes through that function and must not start writing into the
+    # process CWD because of a change to what the CLI defaults to.
+    target = Path(getattr(args, "init_target", None) or FLEET_HOME)
 
-    print(f"fleet init: wrote {instance_path}")
+    # THE SAME WRITER `--home` USES, WHICH IS THE POINT OF THE ITEM. Bare
+    # `fleet init` used to render `state/worker-settings.json` and stop, so the
+    # directory it had just configured was still NOT an initialized home by
+    # §Definitions (*"a directory whose `state/fleet.json` exists and parses"*)
+    # -- the registry appeared on the first spawn. Sharing `_write_new_home_
+    # state` closes that gap and makes the two forms create the same thing;
+    # what stays different is the machine list, and only that (see below).
+    #
+    # IT NARROWS THE OLD *"never refuses"*, and the narrowing is inherited
+    # rather than invented: a `state/fleet.json` that exists and does NOT parse
+    # refuses here instead of being overwritten, because a corrupt registry is
+    # a home with an incident in it and `doctor --repair` is the verb ratified
+    # to rename one aside. §7's gate already narrowed *"never refuses"* once,
+    # for a sid-bearing caller against a live supervisor.
+    created = _write_new_home_state(target, template_text)
+
+    instance_path = target / "state" / "worker-settings.json"
+    state = "initialized" if created else "already initialized"
+    print(f"fleet init: {state} home {Path(target).as_posix()}")
+    print(f"  registry:    {registry_path_at(target).as_posix()}")
+    print(f"  settings:    {instance_path.as_posix()}")
     print(f"  python:      {Path(sys.executable).resolve().as_posix()}")
-    print(f"  fleet home:  {Path(FLEET_HOME).resolve().as_posix()}")
+    _report_home_membership(target)
 
     if getattr(args, "statusline", False):
+        if not homes_are_same(target, FLEET_HOME):
+            # Said out loud rather than refused -- see the docstring. One path
+            # per line, deliberately: `tests/test_rendered_command_quoting.py`
+            # censuses two adjacent path interpolations as a command render.
+            print("  note:        --statusline is machine-global and --chain "
+                  "captures into the home this shell resolves,")
+            print(f"               which is not {Path(target).as_posix()}")
         _install_statusline(force=getattr(args, "force", False),
                             chain=getattr(args, "chain", False))
     return 0
@@ -9790,7 +10006,7 @@ def _resolve_supervisor_lifecycle_target(verb):
             f"the body cannot be identified. Never decide blind: run `fleet doctor` "
             f"and inspect supervisor/INCARNATION.", rc=3)
     # P1-6: `read_registry_no_repair`, NOT `load_registry`. This is a PRE-FLIGHT
-    # resolution that runs from `cmd_kill:9684` / `cmd_respawn:9297`, before
+    # resolution that runs from `cmd_kill:9900` / `cmd_respawn:9513`, before
     # either verb has taken `fleet.lock` -- and `load_registry` QUARANTINES a
     # corrupt registry, i.e. RENAMES IT ASIDE, which is a write. An unlocked
     # write races every other fleet command, and it destroys the evidence the
@@ -9853,10 +10069,10 @@ def _supervisor_lifecycle_target(verb, name):
     # P1-6: `read_registry_no_repair` -- `load_registry` MINUS the rename, with
     # the same missing-file contract, the same validator and the same
     # `RegistryCorruptError`, so the arm below is unchanged. This read runs from
-    # `cmd_kill:9684` / `cmd_respawn:9297`, ahead of either verb's `fleet_lock`,
+    # `cmd_kill:9900` / `cmd_respawn:9513`, ahead of either verb's `fleet_lock`,
     # and quarantining here did two things: it wrote without the lock, and it
     # STOLE the quarantine from the lock-held read that was designed to perform
-    # it. `cmd_respawn:9321-9323` spells out that design -- *"resolve under the
+    # it. `cmd_respawn:9537-9539` spells out that design -- *"resolve under the
     # lock so a corrupt registry surfaces through load_registry's quarantine"* --
     # and the theft is what falsified it: by the time the lock-held read ran the
     # file was ABSENT rather than corrupt, so `{"workers": {}}` came back and the
@@ -16206,8 +16422,8 @@ def _releaser_is_roster_live(claim, live_sids: set, registry=None) -> bool:
     live_sids` is what shipped, and `_record_sids`' own docstring says why it
     is wrong -- *"matching against `session_id` alone fails open on it
     (ND4a)"* -- for the fourteen other sites that already key on the union
-    (`:2825, :2906, :3167, :3317, :4817, :9824, :10144, :10425, :10656, :10743,
-    :10966, :11752, :16077, :18863`). The thirteenth is multi-fleet §5 step 2's
+    (`:2825, :2906, :3167, :3317, :4837, :10040, :10360, :10641, :10872, :10959,
+    :11182, :11968, :16293, :19079`). The thirteenth is multi-fleet §5 step 2's
     membership test (slice a2), which is the same argument one plane out: a
     home whose record was eagerly restamped would stop claiming its own
     fork-steered body mid-rotation. The fourteenth is
@@ -16227,8 +16443,8 @@ def _releaser_is_roster_live(claim, live_sids: set, registry=None) -> bool:
     answers True, so this can never be a regression on the state the bare
     comparison already caught. It cannot make one body answer for another
     either -- no FOREIGN sid ever enters a record's `retired_sids` (every
-    writer appends that record's OWN prior sid alone: :8585, :9124, :13917,
-    :19526), the same safety invariant §7.1's send carve-out rests on. That
+    writer appends that record's OWN prior sid alone: :8801, :9340, :14133,
+    :19742), the same safety invariant §7.1's send carve-out rests on. That
     invariant is what makes the union SAFE; it is NOT what makes it correct,
     and `_releaser_live_sids`' fork-steer boundary is the difference.
 
@@ -16918,8 +17134,8 @@ def _supervisor_gate(verb, nonce=None, now=None, send_target=None):
     #     its unchanged arming.
     #   * SAFETY INVARIANT: the carve-out is sound only because a sid is globally
     #     unique AND no FOREIGN sid ever enters a record's `retired_sids` -- every
-    #     writer appends that record's OWN prior sid alone (:8585, :9124, :13917,
-    #     :19526) -- so the sid union can never make one body answer for another.
+    #     writer appends that record's OWN prior sid alone (:8801, :9340, :14133,
+    #     :19742) -- so the sid union can never make one body answer for another.
     #     Those four are re-derived, not restated: `TestRetiredSidWritersAreWhere
     #     TheyAreCited` re-reads them out of this file on every run, because a
     #     citation nobody checks is this repo's named recurring defect and the
@@ -16952,7 +17168,7 @@ def _supervisor_gate(verb, nonce=None, now=None, send_target=None):
         #     file aside (`:1066`), which is a write. Routing the identity read
         #     through it made `fleet send` shred the operator's evidence from a
         #     path that promises to touch nothing; the helper exists for exactly
-        #     this and names this gate as its reason (`:16005`). A `None` here
+        #     this and names this gate as its reason (`:16221`). A `None` here
         #     still fails toward the gate -- an unreadable registry is reported
         #     by its own doctor row, and is never a reason to decide blind.
         #     MERGE NOTE (2026-07-27): main and `fix/identity-registry-judges`
@@ -17594,7 +17810,7 @@ def _require_claim_holder(sid_override=None, nonce=None, verb="sup", mint=True, 
         # A worker whose own record sits inside the artifact upgrades the claim.
         #
         # PRESENCE-ONLY, REGISTRY PRESENT OR NOT, verbatim as `_sweep_husks`
-        # spells it at `:11716`. Not an mtime comparison: `os.rename` preserves
+        # spells it at `:11932`. Not an mtime comparison: `os.rename` preserves
         # mtime, so the artifact's mtime is the PRE-corruption write time and any
         # recreated registry is always newer -- the comparison would never fire
         # on the one bypass it exists to stop.
@@ -22443,7 +22659,7 @@ def build_parser() -> argparse.ArgumentParser:
                              help="append a retirement record for <PATH> "
                                   "(the home need not still exist)")
 
-    p_init = sub.add_parser("init", help="render the machine-local worker-settings.json instance from the template")
+    p_init = sub.add_parser("init", help="create a fleet home in the current directory (its state/fleet.json and its machine-local worker-settings.json)")
     p_init.add_argument("--nonce", help=GATE_NONCE_ARG_HELP)
     # multi-fleet slice (b). NO `dest=` OVERRIDE, deliberately: the verb-effect
     # table's token is `init --home` and `_verb_effect_index` derives its dest
@@ -22453,10 +22669,11 @@ def build_parser() -> argparse.ArgumentParser:
     # unlike `sup-decision --raise`. Pinned by
     # `tests/test_init_home.py::test_the_home_flag_needs_no_residual_flags_entry`.
     p_init.add_argument("--home", metavar="PATH",
-                        help="initialise a fleet home at PATH (creates its "
-                             "state/fleet.json) and record it in "
+                        help="initialise a fleet home at PATH instead of the "
+                             "current directory AND record it in "
                              "~/.claude/fleet-homes.list -- DESTRUCTIVE: the "
-                             "append is irreversible, only the fold reverses it")
+                             "append is irreversible, only the fold reverses "
+                             "it (the flagless form appends nothing)")
     p_init.add_argument("--statusline", action="store_true",
                         help="also install fleet's statusline into ~/.claude/settings.json")
     p_init.add_argument("--chain", action="store_true",
