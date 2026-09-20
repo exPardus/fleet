@@ -1,10 +1,13 @@
 # Proposal: one Telegram thread bound to the Codex Interface thread
 
-**Status:** DESIGN AND TEST PLAN ONLY — **UNBUILT, NOT APPROVED FOR CUTOVER.**
+**Status:** DESIGN AND TEST PLAN — **UNBUILT, NOT APPROVED FOR PRODUCTION
+CUTOVER.** Root has authorized independent source implementation and protocol
+scratch work against fake Telegram transport, a disposable Codex home, and
+disposable threads. That work does not depend on choosing a production topic.
 This document changes no service, package, Telegram mapping, Codex process, or
 credential. It was written from a read-only host audit on 2026-09-20 against
-Codex CLI 0.155.1 and CCGram 4.10.3. Production work waits for supervisor
-review, the destination choice in §2.4, and the ownership proof in §5.1.
+Codex CLI 0.155.1 and CCGram 4.10.3. Production binding and cutover still wait
+for §2.4's attended destination selection and §5.1's ownership proof.
 
 **Purpose:** let one existing Telegram topic be another client of the exact
 long-lived Codex Interface conversation. The tmux/cmux window remains a local
@@ -156,13 +159,35 @@ fingerprints are:
 - `015bfb228aa1`
 
 Both are private topics whose users are in the current allowlist. The local
-non-content metadata provides no further safe discriminator.
+non-content metadata provides no further safe discriminator: persisted state
+has raw chat/topic keys, the shared retired window label, per-window offsets,
+and window activity; it has no trustworthy account label, topic title, or
+topic-specific last-bound event. The fingerprints are useful for audit
+comparison but are not recognizable enough to ask a human to choose between
+them.
 
-**Required operator choice:** select exactly one fingerprint as the canonical
-Interface destination, or identify which stale binding is to be retired. No
-implementation may infer this from recency, topic title, chat id, or user id.
-The unselected binding remains unchanged unless the operator separately asks
-to retire it.
+Production destination selection therefore uses an **attended, user-triggered
+binding code**, not either fingerprint:
+
+1. A local `interface-bind-code` action generates a random, single-use,
+   128-bit-or-stronger code. Only its keyed digest, expiry, intended Interface
+   thread, and unused state are stored in the 0600 bridge store. The plaintext
+   is shown once in the local Interface and is never logged.
+2. Within ten minutes, the operator sends `/bind-interface <code>` from the
+   intended existing topic. CCGram intercepts this before legacy window
+   routing. It accepts only a new text message from an allowlisted human in a
+   private topic; forwards, edits, channel posts, bots, and replays fail closed.
+3. Successful redemption atomically records the raw chat/topic ids in the
+   private binding store, marks the code spent, and shows a confirmation using
+   Telegram's current nonsecret chat/topic labels where available. Those
+   labels are display data only and never decide identity.
+
+This operator action is the destination choice. No implementation may infer a
+destination from recency, title, numeric id, the audit fingerprints, or the
+retired window mapping. Generating and redeeming a binding code is a production
+binding step; source work and the scratch topology proof do not require it and
+must use a fake destination. No code has been generated or sent during this
+design pass.
 
 ## 3. Options considered
 
@@ -235,10 +260,32 @@ including `userMessage`, `hookPrompt`, `plan`, `reasoning`,
 `rawResponseItem/completed`, `rawResponse/completed`, all tool-output deltas,
 reasoning deltas, and all server requests are never rendered.
 
-Desktop-origin user messages may be mirrored later only through a separately
-reviewed `userMessage` rule. V1 does not mirror them; the existing Telegram
-message already displays Telegram-origin input, and suppressing all
-`userMessage` items prevents accidental instruction-classification errors.
+V1 does not mirror any `userMessage` item. On the installed 0.155.1 schema that
+item has only `id`, nullable `clientId`, and `content`; it has no typed,
+authenticated origin distinguishing a human at the desktop TUI from an
+injected, hook, system/developer, tool-generated, or replayed input. The
+persisted user-response metadata inspected without content likewise exposes
+no origin field. A `clientId` string, timing, pane focus, content prefix, or
+rollout role is not authentication and must not be used as a heuristic.
+
+A later native desktop-user projection is allowed only after a supported
+app-server contract proves all of the following in schema and integration
+tests:
+
+- the item carries a typed origin for an interactive human submission;
+- that origin is bound by app-server to the authenticated TUI connection and
+  is not caller-spoofable message metadata;
+- hook/injected/system/developer/tool inputs carry a different origin or item
+  type and negative canaries prove they cannot enter the allowed arm;
+- only text `UserInput` is rendered; skill, mention, image, audio, local-path,
+  and unknown content variants remain excluded;
+- Telegram-origin client ids are recognized from the bridge ledger and are
+  suppressed rather than echoed.
+
+Until those conditions are measured, Telegram shows Telegram-origin prompts
+in its own history and shows only Interface `agentMessage` output from Codex.
+Desktop-origin prompts remain visible only in the desktop Interface. This is a
+deliberate visibility limitation, not a reason to weaken the input filter.
 
 The secret scanner runs after Markdown escaping and before queue insertion. It
 denies known credential formats, PEM/private-key blocks, bearer headers,
@@ -369,13 +416,41 @@ message prints their values. Record the selected Interface thread's full UUID,
 rollout path, size/hash, thread metadata, and writer-lock owner in the private
 manifest. Do not copy or rewrite the rollout itself; Codex remains its owner.
 
-The cutover is checkpoint-then-act at an idle turn boundary: flush CCGram
-delivery state, checkpoint the Interface, stop only the embedded TUI cleanly,
-start the pinned daemon, resume the same UUID through the remote TUI, prove the
-one-writer invariant, then enable the selected topic binding. Rollback disables
-the new binding first, drains no new input, stops the managed daemon
-gracefully, restores config preimages, and resumes the same UUID in the
-standalone TUI. It never rolls history back to the preimage timestamp.
+The cutover is checkpoint-then-act at an idle turn boundary. First settle the
+selected topic's existing CCGram delivery queue. In one locked binding
+transaction, preserve every legacy entry as a dormant preimage, disable every
+topic route whose source is the retired Interface mirror `@3`, and assert that
+the selected destination has zero active producers. This includes both
+currently duplicated `@3` topic bindings: the code-redemption destination will
+become the one direct stream; the other historical binding becomes disabled,
+not deleted. Window reconciliation, transcript polling, pane capture, and
+tmux-key ingress must all treat these disabled routes as ineligible so a later
+tmux/session refresh cannot resurrect them.
+
+Then checkpoint the Interface, stop only the embedded TUI cleanly, start the
+pinned daemon, resume the same UUID through the remote TUI, and prove the
+one-writer invariant. Enable the direct subscription only after a second
+assertion that the destination has exactly one producer and that producer is
+the configured full Codex thread id. cmux/tmux may continue presenting the
+remote TUI locally, but CCGram never reads or writes that presentation for the
+bound topic. No worker, subagent, other Codex thread, or window event can share
+the destination.
+
+No cutover step deletes a Telegram topic, CCGram history, offsets, a tmux
+window/session, a Codex rollout, or the legacy binding record. The private
+binding store records why and when each old route was disabled and points to
+its preimage manifest. This preserves history/configuration without leaving a
+second producer that can continue worker/window spam.
+
+Rollback disables direct ingress first, unsubscribes the direct event source,
+and settles or marks indeterminate every in-flight delivery before stopping the
+managed daemon gracefully. It restores Codex and service configuration
+preimages and resumes the same UUID in the standalone TUI. Legacy `@3` routes
+remain muted by default: restoring bytes is not permission to restart a stale
+mirror. Re-enabling one requires a separate attended check that its target is
+live, is the intended Interface, and is the only producer for that destination.
+Rollback never deletes history, enables both legacy duplicates, or rolls
+conversation history back to the preimage timestamp.
 
 ## 6. Component boundaries
 
@@ -385,6 +460,8 @@ The implementation should keep these units independently testable:
 |---|---|
 | `CodexAppServerClient` | JSON-RPC framing, initialize, proxy lifecycle, request ids, reconnect, typed event decode |
 | `InterfaceBinding` | exact full thread id + one selected Telegram destination; validation and private persistence |
+| `BindingCode` | single-use attended destination selection; digest/expiry/replay checks and atomic redemption |
+| `LegacyRouteQuiescer` | preserve and disable retired mirror routes; enforce one active producer per destination |
 | `VisibleItemProjector` | closed allowlist, phase check, secret filter, deterministic Telegram rendering |
 | `BridgeLedger` | atomic ingress/source/delivery/consumption state and replay anchors |
 | `InterfaceIngress` | Telegram auth/topic check, HMAC dedupe, start/steer state machine |
@@ -406,6 +483,11 @@ not stop other CCGram topics or answer a server request with guessed data.
 - Feed realistic reasoning, developer/hook prompts, commands, patches, tool
   outputs, MCP payloads, and worker messages containing canary strings; assert
   no canary reaches renderer, queue, log, or state.
+- Feed `userMessage` fixtures representing desktop text, Telegram text,
+  developer/system injection, hook injection, tool-produced input, skills,
+  mentions, media, and local paths; under the 0.155.1 schema all must remain
+  excluded. A future typed-origin arm must turn green only for authenticated
+  desktop-human text while every negative canary stays red.
 - Test known secret formats, exact configured-secret rejection, high-entropy
   rejection, Unicode, Markdown escaping, empty text, and size limits.
 - Prove logs/state contain only hashes and ids, never fixture plaintext.
@@ -425,6 +507,16 @@ not stop other CCGram topics or answer a server request with guessed data.
 
 ### 7.3 Ingress tests
 
+- Generate two binding codes and exercise expiry, wrong code, reuse,
+  concurrent redemption, edited/forwarded/bot/wrong-user/wrong-chat update,
+  and crash between destination write and spent marking. Exactly one
+  authorized private topic can win; no plaintext code or numeric Telegram id
+  enters logs, Codex history, or test output.
+- Seed two legacy bindings for one retired mirror, redeem the code in one, and
+  assert both legacy producers become dormant while exactly one direct
+  producer becomes eligible. Restart reconciliation must not revive a dormant
+  pane/transcript route. Rollback mutes direct and legacy routes until an
+  attended explicit restore; it never deletes binding history.
 - Duplicate update/message ids map to one HMAC client id and one Codex item.
 - Wrong chat, wrong topic, wrong user, edited/forwarded/channel/bot/media updates
   cause no RPC and no reply.
@@ -451,19 +543,26 @@ allowlist is reviewed.
 
 ### 7.5 Attended acceptance
 
-After both gates are cleared and implementation is reviewed:
+After the production gates are cleared and implementation is reviewed:
 
 1. verify private preimages and a clean rollback rehearsal;
-2. cut over the idle Interface and assert its full UUID and history hash are
-   unchanged, with exactly one writer;
-3. bind only the chosen fingerprinted destination;
-4. send unique canaries from desktop and Telegram, including mid-turn steer,
+2. generate a local one-time binding code and redeem it from the intended
+   topic; prove the selected destination is recognizable there without
+   exposing numeric ids;
+3. prove both retired `@3` bindings are preserved but dormant and the selected
+   destination has zero active producers before rehosting;
+4. cut over the idle Interface and assert its full UUID and history hash are
+   unchanged, with exactly one writer; then enable the direct route and prove
+   the selected destination has exactly one producer;
+5. send unique canaries from desktop and Telegram, including mid-turn steer,
    and prove one ordered user-visible result on both clients;
-5. produce reasoning/tool/worker canaries and prove none reaches Telegram;
-6. disconnect/reconnect CCGram, remote TUI, and the bridge one at a time;
-7. prove delivery shows delivered while consumption stays unknown, then press
+6. produce reasoning/tool/worker/injected-user canaries and prove none reaches
+   Telegram; verify desktop prompts remain desktop-only unless the typed-origin
+   gate has separately passed;
+7. disconnect/reconnect CCGram, remote TUI, and the bridge one at a time;
+8. prove delivery shows delivered while consumption stays unknown, then press
    acknowledgement and prove only consumption advances;
-8. revoke the binding and prove the Interface continues locally with the same
+9. revoke the binding and prove the Interface continues locally with the same
    UUID and history.
 
 No acceptance step uses the production topic until the scratch topology,
@@ -471,13 +570,28 @@ visibility, replay, secret, and preimage tests are green.
 
 ## 8. Review gates
 
-Implementation may begin only after supervisor review resolves both:
+Root has authorized source implementation and protocol scratch work now. That
+work uses fake Telegram transport, a temporary Codex home, disposable threads,
+and no production destination. The two audit fingerprints are test evidence,
+not a gate and not a human choice surface.
 
-1. **Destination:** `78f82ca14670` or `015bfb228aa1`.
-2. **Ownership:** a measured pass of §5.1 proving that the current embedded
-   Interface can be moved to the managed app-server with the same thread id,
-   one writer, preserved history, and multi-client event delivery.
+Production has two later gates, in this order:
 
-The implementation plan should then be written against the reviewed CCGram
-source and the Ansible role that owns this host. This fleet proposal alone is
-not a production patch.
+1. **Ownership:** a measured pass of §5.1 proving that an embedded disposable
+   thread can move to the managed app-server with the same thread id, one
+   writer, preserved history, and multi-client event delivery. Passing the
+   disposable proof permits an attended Interface cutover proposal; it does
+   not itself rehost the active root Interface.
+2. **Destination binding:** after reviewed code is deployed but disabled, the
+   operator generates and redeems §2.4's one-time code from the intended
+   existing topic. Redemption is the exact destination choice and atomically
+   quiesces both retired mirror routes. No fingerprint selection is requested.
+
+The current schema's lack of trustworthy `userMessage` origin is a feature
+limit, not a blocker for assistant output or Telegram ingress. Desktop-user
+projection remains disabled until §4.2's independent typed-origin gate passes.
+
+No active root rehost, production cutover, Telegram message, binding code, or
+external action is authorized by this document. Source work should be planned
+against the reviewed CCGram source and the Ansible role that owns this host;
+the production gates remain attended and separately reviewable.
