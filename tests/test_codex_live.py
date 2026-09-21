@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
+import uuid
 
 import pytest
 
@@ -20,6 +22,49 @@ INTERFACE_LIVE_RECEIPT = (
     REPO / "docs" / "lanes" / "codex-native-interface-live.json")
 BOUNDED_LIVE_RECEIPT = (
     REPO / "docs" / "lanes" / "codex-native-bounded-live.json")
+
+
+def _harness_scope(name="live_cleanup"):
+    scope = {"__name__": name, "__file__": str(HARNESS)}
+    exec(compile(HARNESS.read_text(encoding="utf-8"), str(HARNESS), "exec"), scope)
+    return scope
+
+
+class _CleanupClient:
+    def __init__(self, home, journal_factory, generation=None, failures=None):
+        self.home = home
+        self.generation = generation or str(uuid.uuid4())
+        self.journal = journal_factory(home, self.generation)
+        self.failures = dict(failures or {})
+        self.calls = []
+
+    def call(self, operation, timeout):
+        self.calls.append(operation)
+        record = self.journal.prepare(operation)
+        method = record["public_method"]
+        mode = self.failures.get(method)
+        self.journal.accept(operation["operation_id"])
+        if mode == "accepted_timeout":
+            raise TimeoutError(f"{method} response lost before observation")
+        result = {"ok": True}
+        self.journal.observe(operation["operation_id"], result)
+        if mode == "observed_timeout":
+            raise TimeoutError(f"{method} response lost after observation")
+        return SimpleNamespace(result=result)
+
+    def commit(self, operation_id):
+        self.journal.commit(operation_id)
+
+
+def _cleanup_plan(scope, tmp_path):
+    root = tmp_path / "fleet-codex-live-owned"
+    home = root / "fleet-home"
+    worktree = root / "worktree"
+    (home / "state").mkdir(parents=True)
+    worktree.mkdir()
+    return scope["_create_live_cleanup_plan"](
+        root, home, worktree,
+        "019f22d3-9b4a-7cc3-8a0e-36d4f59106c1")
 
 
 def test_fake_acceptance_manifest_names_existing_exact_probes():
@@ -221,6 +266,121 @@ def test_corrected_live_path_never_enumerates_or_resumes_existing_threads():
     assert '"thread/turns/list"' not in live_source
     assert '"includeTurns": True' not in live_source
     assert '"includeTurns": False' in live_source
+
+
+@pytest.mark.parametrize("failure_boundary", ["stale_wait", "host2_start"])
+def test_live_cleanup_reconnects_after_stale_wait_or_host2_start_failure(
+        tmp_path, failure_boundary):
+    scope = _harness_scope("cleanup_reconnect")
+    sys.path.insert(0, str(REPO / "bin"))
+    from fleet_codex import OperationJournal
+
+    plan_path = _cleanup_plan(scope, tmp_path)
+    replacement = _CleanupClient(plan_path.parents[2], OperationJournal)
+    factory_calls = []
+
+    def reconnect(home, env):
+        assert failure_boundary in {"stale_wait", "host2_start"}
+        factory_calls.append((home, env))
+        return replacement
+
+    outcome, connected = scope["_execute_live_cleanup"](
+        plan_path, client=None, env={"PATH": "stub"},
+        client_factory=reconnect)
+
+    assert connected is replacement
+    assert factory_calls == [(plan_path.parents[2], {"PATH": "stub"})]
+    assert [row["payload"]["method"] for row in replacement.calls] == [
+        "thread/archive", "thread/delete"]
+    assert outcome["terminal"] is True
+    assert [row["state"] for row in outcome["operations"]] == [
+        "committed", "committed"]
+
+
+@pytest.mark.parametrize("failed_method", ["thread/archive", "thread/delete"])
+def test_live_cleanup_response_loss_retains_journal_tree_and_recovery_command(
+        tmp_path, failed_method):
+    scope = _harness_scope(f"cleanup_loss_{failed_method}")
+    sys.path.insert(0, str(REPO / "bin"))
+    from fleet_codex import OperationJournal
+
+    plan_path = _cleanup_plan(scope, tmp_path)
+    home = plan_path.parents[2]
+    client = _CleanupClient(
+        home, OperationJournal, failures={failed_method: "accepted_timeout"})
+
+    outcome, _ = scope["_execute_live_cleanup"](
+        plan_path, client=client, env={})
+    scope["_finish_live_tree"](
+        plan_path.parents[3], outcome, process_references=lambda root: [])
+
+    assert outcome["terminal"] is False
+    assert outcome["authority_retained"] is True
+    assert outcome["recovery_command"][-2:] == [
+        "--recover-live-cleanup", str(plan_path)]
+    assert plan_path.exists()
+    assert plan_path.parents[3].exists()
+    methods = [row["payload"]["method"] for row in client.calls]
+    assert methods == (["thread/archive"] if failed_method == "thread/archive"
+                       else ["thread/archive", "thread/delete"])
+    records = {row["public_method"]: row for row in
+               OperationJournal(home, "inspect").records()}
+    assert records[failed_method]["state"] == "accepted"
+    if failed_method == "thread/archive":
+        assert "thread/delete" not in records
+    replacement = _CleanupClient(home, OperationJournal)
+    still_ambiguous, _ = scope["_execute_live_cleanup"](
+        plan_path, client=replacement, env={})
+    assert still_ambiguous["terminal"] is False
+    assert replacement.calls == []
+
+
+@pytest.mark.parametrize("lost_method", ["thread/archive", "thread/delete"])
+def test_live_cleanup_restart_commits_observed_response_loss_without_replay(
+        tmp_path, lost_method):
+    scope = _harness_scope(f"cleanup_restart_{lost_method}")
+    sys.path.insert(0, str(REPO / "bin"))
+    from fleet_codex import OperationJournal
+
+    plan_path = _cleanup_plan(scope, tmp_path)
+    home = plan_path.parents[2]
+    first = _CleanupClient(
+        home, OperationJournal, failures={lost_method: "observed_timeout"})
+    first_outcome, _ = scope["_execute_live_cleanup"](
+        plan_path, client=first, env={})
+    assert first_outcome["terminal"] is False
+
+    second = _CleanupClient(home, OperationJournal)
+    recovered, _ = scope["_execute_live_cleanup"](
+        plan_path, client=second, env={})
+
+    assert recovered["terminal"] is True
+    assert [row["payload"]["method"] for row in second.calls] == (
+        ["thread/delete"] if lost_method == "thread/archive" else [])
+    records = {row["public_method"]: row for row in
+               OperationJournal(home, "inspect").records()}
+    assert records["thread/archive"]["state"] == "committed"
+    assert records["thread/delete"]["state"] == "committed"
+
+
+def test_live_cleanup_host_reconnect_failure_keeps_exact_recovery_authority(tmp_path):
+    scope = _harness_scope("cleanup_host_failure")
+    plan_path = _cleanup_plan(scope, tmp_path)
+
+    def unavailable(home, env):
+        raise RuntimeError("replacement host did not become ready")
+
+    outcome, connected = scope["_execute_live_cleanup"](
+        plan_path, client=None, env={}, client_factory=unavailable)
+    tree = scope["_finish_live_tree"](
+        plan_path.parents[3], outcome, process_references=lambda root: [])
+
+    assert outcome["terminal"] is False
+    assert connected is None
+    assert outcome["authority_retained"] is True
+    assert "replacement host did not become ready" in outcome["error"]
+    assert tree["state"] == "retained_for_recovery"
+    assert plan_path.exists()
 
 
 @pytest.mark.skipif(

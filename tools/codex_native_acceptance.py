@@ -930,6 +930,262 @@ def _wait_stale_host(home: Path, timeout: float = 5.0) -> None:
     raise RuntimeError("stopped host metadata did not become stale")
 
 
+def _live_cleanup_command(plan_path: Path) -> list[str]:
+    return [sys.executable, str(Path(__file__).resolve()),
+            "--recover-live-cleanup", str(plan_path)]
+
+
+def _create_live_cleanup_plan(root: Path, home: Path, worktree: Path,
+                              thread_id: str) -> Path:
+    """Persist exact cleanup authority before the new thread is used."""
+    sys.path.insert(0, str(BIN))
+    from fleet_codex import _atomic_json  # pylint: disable=import-outside-toplevel
+
+    root = root.resolve(strict=True)
+    home = home.resolve(strict=True)
+    worktree = worktree.resolve(strict=True)
+    if home.parent != root or worktree.parent != root:
+        raise RuntimeError("live cleanup paths escape the disposable root")
+    try:
+        parsed = uuid.UUID(thread_id)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise RuntimeError("live cleanup thread ID is not a UUID") from exc
+    if str(parsed) != thread_id:
+        raise RuntimeError("live cleanup thread ID is not canonical")
+    state_dir = home / "state" / "codex"
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name != "nt":
+        state_dir.chmod(0o700)
+    plan_path = state_dir / "live-cleanup.json"
+    operations = [
+        {
+            "operation_id": f"live-archive-{uuid.uuid4()}",
+            "public_method": "thread/archive", "state": "pending",
+        },
+        {
+            "operation_id": f"live-delete-{uuid.uuid4()}",
+            "public_method": "thread/delete", "state": "pending",
+        },
+    ]
+    plan = {
+        "schema": 1, "kind": "codex-native-live-cleanup",
+        "root": str(root), "home": str(home), "worktree": str(worktree),
+        "thread_id": thread_id, "created_at": time.time(),
+        "operations": operations, "terminal": False,
+        "recovery_command": _live_cleanup_command(plan_path),
+    }
+    _atomic_json(plan_path, plan)
+    return plan_path
+
+
+def _load_live_cleanup_plan(plan_path: Path) -> dict:
+    plan_path = Path(plan_path)
+    if plan_path.is_symlink():
+        raise RuntimeError("live cleanup plan cannot be a symlink")
+    raw = plan_path.read_bytes()
+    if len(raw) > 64 * 1024:
+        raise RuntimeError("live cleanup plan exceeds 65536 bytes")
+    info = plan_path.stat()
+    if info.st_uid != os.getuid() or (info.st_mode & 0o077):
+        raise RuntimeError("live cleanup plan is not owner-only")
+    plan = json.loads(raw)
+    if not isinstance(plan, dict) or plan.get("schema") != 1 \
+            or plan.get("kind") != "codex-native-live-cleanup":
+        raise RuntimeError("live cleanup plan schema is invalid")
+    root = Path(plan.get("root", ""))
+    home = Path(plan.get("home", ""))
+    worktree = Path(plan.get("worktree", ""))
+    if (not root.is_absolute() or not home.is_absolute()
+            or not worktree.is_absolute()
+            or root.resolve(strict=True) != root
+            or home.resolve(strict=True) != home
+            or worktree.resolve(strict=True) != worktree
+            or home.parent != root or worktree.parent != root
+            or plan_path.resolve(strict=True)
+            != home / "state" / "codex" / "live-cleanup.json"):
+        raise RuntimeError("live cleanup plan paths are not exact and confined")
+    thread_id = plan.get("thread_id")
+    try:
+        parsed = uuid.UUID(thread_id)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise RuntimeError("live cleanup plan thread ID is invalid") from exc
+    if str(parsed) != thread_id:
+        raise RuntimeError("live cleanup plan thread ID is not canonical")
+    operations = plan.get("operations")
+    if (not isinstance(operations, list) or len(operations) != 2
+            or [row.get("public_method") for row in operations]
+            != ["thread/archive", "thread/delete"]
+            or any(not isinstance(row.get("operation_id"), str)
+                   for row in operations)):
+        raise RuntimeError("live cleanup operations are incomplete or reordered")
+    allowed_states = {"pending", "prepared", "accepted", "observed",
+                      "committed", "uncertain", "failed", "missing"}
+    if any(row.get("state") not in allowed_states for row in operations):
+        raise RuntimeError("live cleanup operation state is invalid")
+    if plan.get("recovery_command") != _live_cleanup_command(plan_path):
+        raise RuntimeError("live cleanup recovery command is mismatched")
+    return plan
+
+
+def _cleanup_operation(plan: dict, row: dict) -> dict:
+    method = row["public_method"]
+    return {
+        "operation_id": row["operation_id"], "method": "rpc",
+        "payload": {
+            "method": method,
+            "params": {"threadId": plan["thread_id"]},
+        },
+        "recovery": {
+            "kind": "acceptance/thread-cleanup",
+            "thread_id": plan["thread_id"], "phase": method,
+        },
+    }
+
+
+def _validate_cleanup_record(record: dict, operation: dict) -> None:
+    recovery = operation["recovery"]
+    if (record.get("operation_id") != operation["operation_id"]
+            or record.get("method") != "rpc"
+            or record.get("public_method") != operation["payload"]["method"]
+            or record.get("recovery") != recovery):
+        raise RuntimeError("cleanup journal identity does not match its durable plan")
+
+
+def _execute_live_cleanup(plan_path: Path, *, client, env: dict,
+                          client_factory=None):
+    """Settle archive/delete once, or retain exact authority for recovery.
+
+    Observed operations may be committed after restart because the host durably
+    recorded a successful public response. Accepted, uncertain, and prepared
+    operations are never replayed.
+    """
+    sys.path.insert(0, str(BIN))
+    from fleet_codex import (  # pylint: disable=import-outside-toplevel
+        CodexHostClient, OperationJournal,
+    )
+
+    plan = _load_live_cleanup_plan(plan_path)
+    home = Path(plan["home"])
+    if client_factory is None:
+        def client_factory(target_home, target_env):
+            return CodexHostClient.ensure(
+                target_home, env=target_env, ready_timeout=20,
+                idle_timeout=120)
+    rows = []
+    error = None
+    if client is None:
+        try:
+            client = client_factory(home, env)
+        except Exception as exc:  # retained plan is the fail-closed result
+            error = f"{type(exc).__name__}: {str(exc)[:240]}"
+    if client is not None:
+        journal = OperationJournal(home, "live-cleanup-recovery")
+        for planned in plan["operations"]:
+            operation = _cleanup_operation(plan, planned)
+            operation_id = operation["operation_id"]
+            path = journal.path(operation_id)
+            record = journal.load(operation_id) if path.exists() else None
+            if record is None and planned.get("state") != "pending":
+                rows.append({
+                    "operation_id": operation_id,
+                    "method": planned["public_method"],
+                    "thread_id": plan["thread_id"], "state": "missing",
+                })
+                error = f"cleanup operation {operation_id} lost its journal; replay refused"
+                break
+            if record is not None:
+                _validate_cleanup_record(record, operation)
+                state = record.get("state")
+                if state == "observed":
+                    record = journal.commit(operation_id)
+                    state = record["state"]
+                if state != "committed":
+                    rows.append({
+                        "operation_id": operation_id,
+                        "method": planned["public_method"],
+                        "thread_id": plan["thread_id"], "state": state,
+                    })
+                    error = f"cleanup operation {operation_id} is {state}; replay refused"
+                    break
+                rows.append({
+                    "operation_id": operation_id,
+                    "method": planned["public_method"],
+                    "thread_id": plan["thread_id"], "state": "committed",
+                })
+                continue
+            try:
+                client.call(operation, timeout=15)
+                client.commit(operation_id)
+                rows.append({
+                    "operation_id": operation_id,
+                    "method": planned["public_method"],
+                    "thread_id": plan["thread_id"], "state": "committed",
+                })
+            except Exception as exc:  # journal decides whether restart can settle
+                state = "missing"
+                if path.exists():
+                    record = journal.load(operation_id)
+                    _validate_cleanup_record(record, operation)
+                    state = str(record.get("state"))
+                rows.append({
+                    "operation_id": operation_id,
+                    "method": planned["public_method"],
+                    "thread_id": plan["thread_id"], "state": state,
+                    "error": f"{type(exc).__name__}: {str(exc)[:160]}",
+                })
+                error = f"cleanup operation {operation_id} is {state}; replay refused"
+                break
+    terminal = ([row.get("state") for row in rows]
+                == ["committed", "committed"])
+    updated_operations = []
+    for planned in plan["operations"]:
+        updated = dict(planned)
+        result = next((result for result in rows
+                       if result["operation_id"] == planned["operation_id"]), None)
+        if result is not None:
+            updated["state"] = result["state"]
+            if "error" in result:
+                updated["error"] = result["error"]
+        updated_operations.append(updated)
+    plan["operations"] = updated_operations
+    plan["terminal"] = terminal
+    plan["last_attempt_at"] = time.time()
+    if error is not None:
+        plan["last_error"] = error
+    from fleet_codex import _atomic_json  # pylint: disable=import-outside-toplevel
+    _atomic_json(plan_path, plan)
+    return {
+        "terminal": terminal, "authority_retained": not terminal,
+        "operations": rows, "error": error,
+        "plan_path": str(plan_path),
+        "recovery_command": _live_cleanup_command(plan_path),
+    }, client
+
+
+def _finish_live_tree(root: Path, outcome: dict, *,
+                      process_references=_process_references) -> dict:
+    """Remove evidence only after both cleanup mutations have terminal proof."""
+    root = Path(root)
+    references = process_references(root) if root.exists() else []
+    if not outcome.get("terminal"):
+        return {
+            "state": "retained_for_recovery", "path": str(root),
+            "reference_pids": references, "removed": False,
+            "recovery_command": outcome["recovery_command"],
+        }
+    if references:
+        return {
+            "state": "referenced_cleanup_refused", "path": str(root),
+            "reference_pids": references, "removed": False,
+            "recovery_command": outcome["recovery_command"],
+        }
+    shutil.rmtree(root)
+    return {
+        "state": "removed", "path": str(root), "reference_pids": [],
+        "removed": not root.exists(),
+    }
+
+
 def _verified_interface_source(thread_id: str) -> tuple[dict, str]:
     """Use the sealed read-only receipt without touching provider-private state."""
     receipt_bytes = INTERFACE_LIVE_RECEIPT.read_bytes()
@@ -948,6 +1204,60 @@ def _verified_interface_source(thread_id: str) -> tuple[dict, str]:
     if not isinstance(source, dict):
         raise RuntimeError("sealed Interface process proof has no source identity")
     return source, hashlib.sha256(receipt_bytes).hexdigest()
+
+
+def run_live_cleanup_recovery(plan_path: Path) -> dict:
+    """Resume only a retained archive/delete plan; never create a thread/turn."""
+    plan = _load_live_cleanup_plan(plan_path)
+    input_bytes = Path(plan_path).read_bytes()
+    env = dict(os.environ)
+    for name in ("OPENAI_API_KEY", "AZURE_OPENAI_API_KEY",
+                 "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):
+        env.pop(name, None)
+    client = None
+    shutdown_error = None
+    try:
+        outcome, client = _execute_live_cleanup(
+            plan_path, client=None, env=env)
+    except Exception as exc:
+        outcome = {
+            "terminal": False, "authority_retained": True, "operations": [],
+            "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+            "plan_path": str(plan_path),
+            "recovery_command": _live_cleanup_command(plan_path),
+        }
+    if client is not None:
+        try:
+            client.call({
+                "operation_id": f"live-recovery-stop-{uuid.uuid4()}",
+                "method": "host/shutdown", "payload": {},
+            }, timeout=3)
+            client.wait_for_exit(3)
+        except Exception as exc:
+            shutdown_error = f"{type(exc).__name__}: {str(exc)[:160]}"
+    root = Path(plan["root"])
+    deadline = time.monotonic() + 3
+    references = _process_references(root)
+    while references and time.monotonic() < deadline:
+        time.sleep(0.05)
+        references = _process_references(root)
+    tree = _finish_live_tree(
+        root, outcome, process_references=lambda ignored: references)
+    report = {
+        "mode": "live-cleanup-recovery",
+        "overall": "PASS" if tree["removed"] else "BLOCKED",
+        "thread_id": plan["thread_id"],
+        "operations": outcome["operations"],
+        "terminal_cleanup_proof": outcome["terminal"],
+        "tree": tree, "provider_turns_started": 0,
+    }
+    if not tree["removed"]:
+        report["reason"] = outcome.get("error") or (
+            "cleanup host remains referenced" if references
+            else "cleanup remains unconfirmed")
+    if shutdown_error is not None:
+        report["shutdown_error"] = shutdown_error
+    return _seal_report(report, input_bytes)
 
 
 def run_live() -> dict:
@@ -978,11 +1288,12 @@ def run_live() -> dict:
     turns = []
     cleanup_operations = []
     cleanup = {"first_host": "not_started", "second_host": "not_started",
+               "cleanup_host": "not_started",
                "provider_thread": "not_created", "disposable_tree": "pending"}
-    temporary = tempfile.TemporaryDirectory(prefix="fleet-codex-live-")
-    root = Path(temporary.name).resolve()
+    root = Path(tempfile.mkdtemp(prefix="fleet-codex-live-")).resolve()
     home = root / "fleet-home"
     worktree = root / "worktree"
+    cleanup_plan_path = None
     for path in (home / "state", worktree):
         path.mkdir(parents=True)
     acceptance_tag = f"fleet-native-live-{uuid.uuid4()}"
@@ -1044,6 +1355,8 @@ def run_live() -> dict:
         if (not isinstance(provider_thread_id, str)
                 or provider_thread_id == interface_thread_id):
             raise RuntimeError("thread/start did not return a distinct provider thread")
+        cleanup_plan_path = _create_live_cleanup_plan(
+            root, home, worktree, provider_thread_id)
         returned_cwds = {provider_thread.get("cwd"), started.get("cwd")}
         sandbox = started.get("sandbox")
         if (returned_cwds != {str(worktree)}
@@ -1142,8 +1455,18 @@ def run_live() -> dict:
                   "provider_thread_id": provider_thread_id,
                   "accepted_turns": turns, "retry_count": 0}
     finally:
-        if provider_thread_id is not None and client is not None:
-            if turn_tracker["active_turn_id"] is not None:
+        cleanup_outcome = None
+        if provider_thread_id is not None:
+            if cleanup_plan_path is None:
+                try:
+                    cleanup_plan_path = _create_live_cleanup_plan(
+                        root, home, worktree, provider_thread_id)
+                except Exception as exc:
+                    report["overall"] = "BLOCKED"
+                    report["reason"] = (
+                        "cleanup authority could not be persisted: "
+                        f"{type(exc).__name__}: {str(exc)[:180]}")
+            if client is not None and turn_tracker["active_turn_id"] is not None:
                 try:
                     _rpc(client, f"live-final-interrupt-{uuid.uuid4()}",
                          "turn/interrupt", {"threadId": provider_thread_id,
@@ -1151,29 +1474,42 @@ def run_live() -> dict:
                          mutation=True, timeout=10)
                 except Exception:
                     pass
-            for method in ("thread/archive", "thread/delete"):
-                operation_id = f"live-{method.split('/')[-1]}-{uuid.uuid4()}"
+            if cleanup_plan_path is not None:
+                client_was_absent = client is None
                 try:
-                    _rpc(client, operation_id, method,
-                         {"threadId": provider_thread_id},
-                         mutation=True, timeout=15)
-                    cleanup_operations.append({
-                        "operation_id": operation_id, "method": method,
-                        "thread_id": provider_thread_id, "state": "committed",
-                    })
+                    cleanup_outcome, client = _execute_live_cleanup(
+                        cleanup_plan_path, client=client, env=live_env)
+                    cleanup_operations = cleanup_outcome["operations"]
+                    if client_was_absent and client is not None:
+                        cleanup["cleanup_host"] = "running"
+                        launched_processes.append(
+                            ("cleanup", _process_record(client)))
                 except Exception as exc:
-                    cleanup_operations.append({
-                        "operation_id": operation_id, "method": method,
-                        "thread_id": provider_thread_id, "state": "failed",
-                        "error": f"{type(exc).__name__}: {str(exc)[:160]}",
-                    })
-                    break
-            if [row["state"] for row in cleanup_operations] == [
-                    "committed", "committed"]:
+                    cleanup_outcome = {
+                        "terminal": False, "authority_retained": True,
+                        "operations": cleanup_operations,
+                        "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+                        "plan_path": str(cleanup_plan_path),
+                        "recovery_command": _live_cleanup_command(
+                            cleanup_plan_path),
+                    }
+                if cleanup_outcome["terminal"]:
+                    cleanup_operations = cleanup_outcome["operations"]
+                    cleanup["provider_thread"] = "archived-and-deleted"
+                else:
+                    cleanup["provider_thread"] = "retained-for-recovery"
+                    cleanup["recovery"] = {
+                        "plan_path": cleanup_outcome["plan_path"],
+                        "command": cleanup_outcome["recovery_command"],
+                        "error": cleanup_outcome["error"],
+                    }
+                    report["overall"] = "BLOCKED"
+                    report["reason"] = (
+                        "new acceptance thread cleanup is unconfirmed; "
+                        "durable recovery authority retained")
+            if (cleanup_outcome is not None
+                    and cleanup_outcome.get("terminal")):
                 cleanup["provider_thread"] = "archived-and-deleted"
-            else:
-                report["overall"] = "BLOCKED"
-                report["reason"] = "new acceptance thread cleanup did not commit exactly once"
         if client is not None:
             try:
                 client.call({"operation_id": f"live-cleanup-{uuid.uuid4()}",
@@ -1183,6 +1519,8 @@ def run_live() -> dict:
                     if cleanup[key] == "running":
                         cleanup[key] = "shutdown"
                         break
+                if cleanup["cleanup_host"] == "running":
+                    cleanup["cleanup_host"] = "shutdown"
             except Exception:
                 pass
         reference_samples = []
@@ -1196,11 +1534,29 @@ def run_live() -> dict:
         references = reference_samples[-1] if reference_samples else []
         if references:
             cleanup["disposable_tree"] = "referenced_cleanup_refused"
+            if cleanup_plan_path is not None:
+                cleanup["recovery"] = {
+                    "plan_path": str(cleanup_plan_path),
+                    "command": _live_cleanup_command(cleanup_plan_path),
+                    "error": "disposable tree remains referenced",
+                }
             report["overall"] = "BLOCKED"
             report["reason"] = f"disposable live tree still referenced by {references}"
         else:
-            temporary.cleanup()
-            cleanup["disposable_tree"] = "removed" if not root.exists() else "cleanup_failed"
+            removable = (provider_thread_id is None or (
+                cleanup_outcome is not None and cleanup_outcome.get("terminal")))
+            tree_outcome = _finish_live_tree(
+                root,
+                cleanup_outcome if cleanup_outcome is not None else {
+                    "terminal": removable,
+                    "recovery_command": (
+                        _live_cleanup_command(cleanup_plan_path)
+                        if cleanup_plan_path is not None else []),
+                },
+                process_references=lambda ignored: [])
+            cleanup["disposable_tree"] = tree_outcome["state"]
+            if not tree_outcome["removed"]:
+                cleanup["retained_tree"] = tree_outcome
         for label, processes in launched_processes:
             process_exit_checks.append(_process_exit_check(
                 f"{label}-post-cleanup", processes))
@@ -1209,10 +1565,12 @@ def run_live() -> dict:
         cleanup["process_exit_checks"] = process_exit_checks
         cleanup["tree_removed"] = not root.exists()
         report["cleanup"] = cleanup
-        if (not all(row["passed"] for row in process_exit_checks)
-                or not cleanup["tree_removed"]):
+        if not all(row["passed"] for row in process_exit_checks):
             report["overall"] = "BLOCKED"
-            report["reason"] = "host/app-server or disposable worktree cleanup failed"
+            report["reason"] = "host/app-server cleanup failed"
+        elif not cleanup["tree_removed"] and provider_thread_id is None:
+            report["overall"] = "BLOCKED"
+            report["reason"] = "disposable worktree cleanup failed"
     input_bytes = json.dumps({
         "model": "gpt-5.6-luna", "turns": ["BOOT", "WAKE"],
         "turn_limit": 2, "deadline_seconds": 45, "output_limit_bytes": 64,
@@ -1228,6 +1586,7 @@ def main() -> int:
     group.add_argument("--live", action="store_true")
     group.add_argument("--interface-live", action="store_true")
     group.add_argument("--public-no-inference", action="store_true")
+    group.add_argument("--recover-live-cleanup", type=Path)
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--cleanup-ledger", type=Path)
@@ -1238,6 +1597,8 @@ def main() -> int:
         report = run_interface_live()
     elif args.live:
         report = run_live()
+    elif args.recover_live_cleanup is not None:
+        report = run_live_cleanup_recovery(args.recover_live_cleanup)
     else:
         ledger = None
         ledger_sha256 = None
