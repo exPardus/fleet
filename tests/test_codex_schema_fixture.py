@@ -108,6 +108,14 @@ def _fake_schema_bundle():
             "required": ["thread", "cwd", "model", "approvalPolicy",
                          "approvalsReviewer", "sandbox"],
         },
+        "ThreadArchiveParams": {
+            "properties": {"threadId": {"type": "string"}},
+            "required": ["threadId"],
+        },
+        "ThreadDeleteParams": {
+            "properties": {"threadId": {"type": "string"}},
+            "required": ["threadId"],
+        },
     }
     methods = [
         ("initialize", "InitializeParams"),
@@ -115,6 +123,8 @@ def _fake_schema_bundle():
         ("thread/read", "ThreadReadParams"),
         ("thread/list", "ThreadListParams"),
         ("thread/resume", "ThreadResumeParams"),
+        ("thread/archive", "ThreadArchiveParams"),
+        ("thread/delete", "ThreadDeleteParams"),
         ("thread/turns/list", "ThreadTurnsListParams"),
         ("thread/items/list", "ThreadItemsListParams"),
         ("turn/start", "TurnStartParams"),
@@ -177,8 +187,9 @@ def test_generate_contract_pins_methods_enums_permissions_and_digest(tmp_path):
     assert manifest.schema_sha256 == hashlib.sha256(raw).hexdigest()
     contract = json.loads((destination / "v2-contract.json").read_text())
     assert sorted(contract["client_methods"]) == [
-        "configRequirements/read", "initialize", "thread/items/list", "thread/list",
-        "thread/read", "thread/resume", "thread/start", "thread/turns/list",
+        "configRequirements/read", "initialize", "thread/archive", "thread/delete",
+        "thread/items/list", "thread/list", "thread/read", "thread/resume",
+        "thread/start", "thread/turns/list",
         "turn/interrupt", "turn/start", "turn/steer",
     ]
     assert contract["client_notifications"] == ["initialized"]
@@ -234,7 +245,8 @@ def test_checked_fixture_pins_reviewed_public_contract():
     assert contract["client_methods"]["turn/interrupt"]["params_required"] == [
         "threadId", "turnId"]
     assert {"thread/start", "thread/read", "thread/list", "thread/resume",
-            "thread/turns/list", "thread/items/list", "turn/start", "turn/steer",
+            "thread/archive", "thread/delete", "thread/turns/list",
+            "thread/items/list", "turn/start", "turn/steer",
             "turn/interrupt"}.issubset(contract["client_methods"])
 
 

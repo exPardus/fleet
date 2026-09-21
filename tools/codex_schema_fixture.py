@@ -23,6 +23,8 @@ SELECTED_METHODS = (
     "thread/read",
     "thread/list",
     "thread/resume",
+    "thread/archive",
+    "thread/delete",
     "thread/turns/list",
     "thread/items/list",
     "turn/start",

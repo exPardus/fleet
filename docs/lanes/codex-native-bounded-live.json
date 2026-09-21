@@ -2,85 +2,44 @@
   "accepted_turns": [],
   "cleanup": {
     "disposable_tree": "removed",
-    "first_lifecycle_host": "shutdown",
+    "first_host": "shutdown",
+    "operations": [
+      {
+        "method": "thread/archive",
+        "operation_id": "live-archive-fe8b946f-6577-45df-b4d2-569f42435236",
+        "state": "committed",
+        "thread_id": "01a0c263-701d-76d1-a4be-1fee5f8e266a"
+      },
+      {
+        "method": "thread/delete",
+        "operation_id": "live-delete-0b584af4-d193-43c0-a786-cf70edd1aadb",
+        "state": "committed",
+        "thread_id": "01a0c263-701d-76d1-a4be-1fee5f8e266a"
+      }
+    ],
     "process_exit_checks": [
       {
         "alive": [],
-        "label": "registration-post-exit",
-        "passed": true
-      },
-      {
-        "alive": [],
-        "label": "registration-post-cleanup",
-        "passed": true
-      },
-      {
-        "alive": [],
-        "label": "first-lifecycle-post-cleanup",
+        "label": "first-post-cleanup",
         "passed": true
       }
     ],
+    "provider_thread": "archived-and-deleted",
     "reference_pid_samples": [
-      [
-        3466848,
-        3466851,
-        3466856
-      ],
-      [
-        3466848,
-        3466851,
-        3466856
-      ],
-      [
-        3466848,
-        3466851,
-        3466856
-      ],
-      [
-        3466848,
-        3466851,
-        3466856
-      ],
-      [
-        3466848,
-        3466851,
-        3466856
-      ],
-      [
-        3466848,
-        3466851,
-        3466856
-      ],
-      [
-        3466848,
-        3466851,
-        3466856
-      ],
-      [
-        3466848,
-        3466851,
-        3466856
-      ],
-      [
-        3466848,
-        3466851,
-        3466856
-      ],
       []
     ],
-    "registration_host": "shutdown",
-    "second_lifecycle_host": "not_started",
+    "second_host": "not_started",
     "tree_removed": true
   },
   "evidence_hashes": {
-    "input_fixture_sha256": "09e565dcd71f4d3b32188b1182ebfc1af23662a30ec1761fcd9b5089adb36981",
+    "input_fixture_sha256": "ad0067c6b3f00b70951c0dd028b91b40b23a32b8d624cea2db8dfa494a7aa281",
     "output_hash_scope": "canonical JSON excluding evidence_hashes.output_payload_sha256",
-    "output_payload_sha256": "8ed4e6bdf7bae2c463adfe36950d11a8b5335cb0313d71a75e242e9f179b01d4"
+    "output_payload_sha256": "18b7be13c05d968cdd3873c9f3f53842bed6fb27537ebce5b2800ff62fb3a8c7"
   },
   "interface_thread_id": "01a0bf53-3f27-7080-933a-ad650f42baec",
   "mode": "live",
   "overall": "BLOCKED",
-  "provider_thread_id": null,
-  "reason": "HostRejected: app-server request failed (-32600): codex account authentication required to read rate limits",
+  "provider_thread_id": "01a0c263-701d-76d1-a4be-1fee5f8e266a",
+  "reason": "HostRejected: app-server request failed (-32601): list_turns is not supported yet",
   "retry_count": 0
 }

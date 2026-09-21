@@ -1,53 +1,43 @@
 # Native Codex bounded live acceptance
 
-DONE means: genuine three-home Interface registration is recorded and one
-bounded disposable-home lifecycle either passes or stops with exact public
-protocol evidence before any retry.
+DONE means: current-home public authentication is exercised once against a
+new tagged disposable-worktree thread, with exact cleanup and no retry.
 
 Date: 2026-09-21
 
-## Interface registration: PASS
+## Current-home lifecycle: BLOCKED after one bounded start
 
-`FLEET_CODEX_INTERFACE_ACCEPTANCE=1 python tools/codex_native_acceptance.py
---interface-live` registered the genuine current `CODEX_THREAD_ID` in three
-independent disposable Fleet homes named Fleet, PM, and tap. Each claim bound
-the same Linux Codex ancestor PID/start identity and a distinct home/claim ID.
-The public method sequence was exactly three `thread/read` calls. No provider
-mutation journal was written and the external Interface thread was never
-resumed or written.
+The harness verified the sealed genuine Interface process proof, created a
+fresh process-bound claim in a disposable Fleet home, and used the installed
+app-server with the already-authenticated current `CODEX_HOME`. It did not read
+or copy authentication files, log in, or call `thread/list`, `thread/resume`,
+or any method on the Interface or another existing thread. Public rate-limit
+preflight passed.
 
-All three host/app-server pairs exited, the process census found no survivors
-or tree readers, and the disposable tree was removed. The sealed evidence is
-`docs/lanes/codex-native-interface-live.json` (payload SHA-256
-`bd38138e4d88771d61dbb7f62572d02971ada4e368f293cc88fcfce8b62f74b6`).
+The single execution created tagged provider thread
+`01a0c263-701d-76d1-a4be-1fee5f8e266a` in a fresh disposable git worktree and
+submitted the fixed low-effort `BOOT` request. Its first public observation,
+`thread/read(includeTurns=true)`, failed with Codex 0.155.1 error `-32601`:
+`list_turns is not supported yet`. The harness did not retry. Because the error
+path did not retain the returned turn ID in the report, terminal result and
+usage are unmeasured; no lifecycle acceptance claim is made.
 
-## Bounded lifecycle: BLOCKED before inference
+Cleanup remained exact: journaled `thread/archive` and `thread/delete` each
+committed once for that new thread ID. The host and app-server exited, no tree
+readers remained, and the disposable Fleet home/worktree was removed. The
+sealed receipt is `docs/lanes/codex-native-bounded-live.json`, payload SHA-256
+`18b7be13c05d968cdd3873c9f3f53842bed6fb27537ebce5b2800ff62fb3a8c7`.
 
-The deterministic fake gate passed 22 probes without starting a provider. The
-single authorized live attempt then created a fresh Fleet home, registered the
-current Interface read-only, stopped that host, and restarted the home against
-a fresh owner-only `CODEX_HOME`. The lifecycle contract permitted at most two
-fixed JSON-schema turns (`BOOT`, then one idle `WAKE`), 45 seconds and 64 output
-bytes per turn, with no accepted-body retry.
+The reviewed future path now avoids unsupported turn-history loading: it polls
+Fleet's durable public notification evidence, restarts with
+`thread/read(includeTurns=false)`, and proves one thread/two turns from committed
+operation journals. Per the one-execution/no-retry rule, it was not run again.
 
-The public `account/rateLimits/read` preflight returned app-server error
-`-32600`: `codex account authentication required to read rate limits`.
-Therefore no provider thread or turn was created, no prompt reached a model,
-and usage remained zero/unmeasured. The harness performed no retry. Both
-host/app-server pairs exited, references drained, and the disposable tree was
-removed. The sealed evidence is
-`docs/lanes/codex-native-bounded-live.json` (payload SHA-256
-`8ed4e6bdf7bae2c463adfe36950d11a8b5335cb0313d71a75e242e9f179b01d4`).
-
-CLI `codex login status` reports ChatGPT authentication, but a fresh
-`CODEX_HOME` does not inherit it. Closing this blocker requires a supported
-public authentication handoff into the disposable home. Copying or reading
-private Codex authentication state is prohibited. No full-native claim is made.
-
-## Offline checks
+## Evidence
 
 - Deterministic acceptance: `PASS`, `22 passed`, no provider process.
-- Python 3.10: `26 passed, 2 skipped` for live/interface/registration tests.
-- Python 3.12: `26 passed, 2 skipped` for the same set.
-- Source/docs/prose gates: `22 passed, 2 xfailed`.
-- Final process census: no Fleet Codex host or Codex app-server remained.
+- Pre-execution schema/host/live checks: `54 passed, 3 deselected`.
+- Cleanup: archive and delete committed; no host/app-server process or
+  disposable tree remains.
+- Full-native acceptance remains blocked pending a separately authorized run
+  of the corrected public-evidence path.

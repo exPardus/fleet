@@ -36,6 +36,14 @@ def _operation_file(client, operation_id):
     return client.state_dir / "operations" / f"{operation_id}.json"
 
 
+@pytest.mark.parametrize("method", ["thread/archive", "thread/delete"])
+def test_public_cleanup_methods_are_journaled_mutations(method):
+    module = _module()
+    assert module._public_method("rpc", {
+        "method": method, "params": {"threadId": "thread-1"},
+    }) == method
+
+
 def _app_requests(log, method):
     return [row for row in (json.loads(line) for line in log.read_text().splitlines())
             if row.get("event") == "request" and row.get("method") == method]

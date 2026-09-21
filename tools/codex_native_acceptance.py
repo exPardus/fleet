@@ -27,6 +27,8 @@ SCHEMA_MANIFEST = (
 NO_INFERENCE_FIXTURE = (
     REPO / "tests" / "fixtures" / "codex_app_server" / "0.155.1"
     / "no-inference-acceptance.json")
+INTERFACE_LIVE_RECEIPT = (
+    REPO / "docs" / "lanes" / "codex-native-interface-live.json")
 
 FAKE_CASES = {
     "interface_registration": [
@@ -851,7 +853,8 @@ def _live_turn_request(thread_id: str, label: str) -> dict:
     }
 
 
-def _live_turn(client, thread_id: str, label: str, *, timeout: float = 45.0) -> dict:
+def _live_turn(client, thread_id: str, label: str, *, timeout: float = 45.0,
+               tracker: dict | None = None) -> dict:
     """Start exactly one turn, observe it once, and never retry its body."""
     operation_id = f"accept-{label.lower()}-{uuid.uuid4()}"
     started = _rpc(client, operation_id, "turn/start",
@@ -861,42 +864,29 @@ def _live_turn(client, thread_id: str, label: str, *, timeout: float = 45.0) -> 
     turn_id = turn.get("id") if isinstance(turn, dict) else None
     if not isinstance(turn_id, str) or not turn_id:
         raise RuntimeError(f"{label} turn/start returned no public turn ID")
+    if tracker is not None:
+        tracker["active_turn_id"] = turn_id
     deadline = time.monotonic() + min(timeout, 45.0)
     terminal = None
-    observed_thread = None
-    while time.monotonic() < deadline:
-        read = _rpc(client, f"accept-{label.lower()}-read-{uuid.uuid4()}",
-                    "thread/read", {"threadId": thread_id,
-                                    "includeTurns": True}, timeout=10)
-        observed_thread = read.get("thread") if isinstance(read, dict) else None
-        turns = observed_thread.get("turns") \
-            if isinstance(observed_thread, dict) else None
-        matches = [item for item in turns or [] if isinstance(item, dict)
-                   and item.get("id") == turn_id]
-        if len(matches) != 1 or matches[0] is not (turns or [])[-1]:
-            raise RuntimeError(f"{label} turn identity is absent, duplicated, or not newest")
-        terminal = matches[0].get("status")
-        if terminal in {"completed", "failed", "interrupted"}:
-            break
-        time.sleep(0.25)
-    if terminal not in {"completed", "failed", "interrupted"}:
-        _rpc(client, f"accept-{label.lower()}-interrupt-{uuid.uuid4()}",
-             "turn/interrupt", {"threadId": thread_id, "turnId": turn_id},
-             mutation=True, timeout=10)
-        raise RuntimeError(f"{label} turn exceeded the 45-second hard deadline")
     evidence = None
-    evidence_deadline = time.monotonic() + 3
-    while time.monotonic() < evidence_deadline:
+    while time.monotonic() < deadline:
         evidence = client.call({
             "operation_id": f"accept-{label.lower()}-evidence-{uuid.uuid4()}",
             "method": "public-evidence/read",
             "payload": {"thread_id": thread_id, "turn_id": turn_id},
         }, timeout=5).result
-        if (isinstance(evidence, dict) and evidence.get("turn_status") == terminal
-                and isinstance(evidence.get("usage"), dict)
-                and isinstance(evidence.get("result_text"), str)):
+        terminal = evidence.get("turn_status") \
+            if isinstance(evidence, dict) else None
+        if terminal in {"completed", "failed", "interrupted"}:
             break
         time.sleep(0.1)
+    if terminal not in {"completed", "failed", "interrupted"}:
+        _rpc(client, f"accept-{label.lower()}-interrupt-{uuid.uuid4()}",
+             "turn/interrupt", {"threadId": thread_id, "turnId": turn_id},
+             mutation=True, timeout=10)
+        raise RuntimeError(f"{label} turn exceeded the 45-second hard deadline")
+    if tracker is not None:
+        tracker["active_turn_id"] = None
     if terminal != "completed":
         raise RuntimeError(f"{label} turn ended as {terminal}")
     if not isinstance(evidence, dict):
@@ -916,13 +906,12 @@ def _live_turn(client, thread_id: str, label: str, *, timeout: float = 45.0) -> 
             or any(not isinstance(value, int) or value < 0
                    for value in usage.values())):
         raise RuntimeError(f"{label} durable token usage is absent or malformed")
-    turns = observed_thread.get("turns")
     return {
         "operation_id": operation_id, "turn_id": turn_id,
         "terminal_status": terminal, "result": parsed,
         "result_bytes": len(result_text.encode("utf-8")),
         "result_sha256": hashlib.sha256(result_text.encode("utf-8")).hexdigest(),
-        "usage": usage, "observed_turn_count": len(turns),
+        "usage": usage,
     }
 
 
@@ -941,8 +930,28 @@ def _wait_stale_host(home: Path, timeout: float = 5.0) -> None:
     raise RuntimeError("stopped host metadata did not become stale")
 
 
+def _verified_interface_source(thread_id: str) -> tuple[dict, str]:
+    """Use the sealed read-only receipt without touching provider-private state."""
+    receipt_bytes = INTERFACE_LIVE_RECEIPT.read_bytes()
+    receipt = json.loads(receipt_bytes)
+    claimed = receipt.get("evidence_hashes", {}).get("output_payload_sha256")
+    unsealed = json.loads(json.dumps(receipt))
+    if isinstance(unsealed.get("evidence_hashes"), dict):
+        unsealed["evidence_hashes"].pop("output_payload_sha256", None)
+    if (receipt.get("overall") != "PASS" or not isinstance(claimed, str)
+            or _canonical_sha256(unsealed) != claimed
+            or receipt.get("thread_id") != thread_id
+            or receipt.get("provider_mutation_count") != 0
+            or receipt.get("public_methods") != ["thread/read"] * 3):
+        raise RuntimeError("sealed Interface process proof is absent or mismatched")
+    source = receipt.get("source")
+    if not isinstance(source, dict):
+        raise RuntimeError("sealed Interface process proof has no source identity")
+    return source, hashlib.sha256(receipt_bytes).hexdigest()
+
+
 def run_live() -> dict:
-    """One two-turn boot/wake lifecycle; no accepted body is ever retried."""
+    """One authenticated two-turn lifecycle; no accepted body is ever retried."""
     if os.environ.get("FLEET_CODEX_LIVE") != "1":
         return {"mode": "live", "overall": "SKIP",
                 "reason": "set FLEET_CODEX_LIVE=1 to authorize one bounded lifecycle"}
@@ -955,146 +964,164 @@ def run_live() -> dict:
                 "reason": "public login status is not ChatGPT auth"}
 
     sys.path.insert(0, str(BIN))
-    import fleet  # pylint: disable=import-outside-toplevel
     from fleet_codex import (  # pylint: disable=import-outside-toplevel
-        CodexHostClient, codex_process_source, read_interface_claim,
+        CodexHostClient, OperationJournal, _atomic_json, codex_process_source,
     )
 
     manifest = _manifest()
-    thread_id = os.environ.get("CODEX_THREAD_ID")
+    interface_thread_id = os.environ.get("CODEX_THREAD_ID")
     provider_thread_id = None
+    turn_tracker = {"active_turn_id": None}
     client = None
     launched_processes = []
     process_exit_checks = []
     turns = []
-    cleanup = {"registration_host": "not_started",
-               "first_lifecycle_host": "not_started",
-               "second_lifecycle_host": "not_started",
-               "disposable_tree": "pending"}
-    original_fleet_home = fleet.FLEET_HOME
+    cleanup_operations = []
+    cleanup = {"first_host": "not_started", "second_host": "not_started",
+               "provider_thread": "not_created", "disposable_tree": "pending"}
     temporary = tempfile.TemporaryDirectory(prefix="fleet-codex-live-")
     root = Path(temporary.name).resolve()
     home = root / "fleet-home"
-    codex_home = root / "codex-home"
-    user_home = root / "user-home"
-    for path in (home / "state", codex_home, user_home):
+    worktree = root / "worktree"
+    for path in (home / "state", worktree):
         path.mkdir(parents=True)
-    codex_home.chmod(0o700)
-    user_home.chmod(0o700)
+    acceptance_tag = f"fleet-native-live-{uuid.uuid4()}"
+    (worktree / ".fleet-native-acceptance").write_text(
+        acceptance_tag + "\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=worktree,
+                   stdin=subprocess.DEVNULL, check=True, timeout=10)
     live_env = dict(os.environ)
     for name in ("OPENAI_API_KEY", "AZURE_OPENAI_API_KEY",
                  "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):
         live_env.pop(name, None)
-    live_env.update({
-        "CODEX_HOME": str(codex_home), "HOME": str(user_home),
-        "XDG_CACHE_HOME": str(root / "cache"),
-        "XDG_CONFIG_HOME": str(root / "config"),
-        "XDG_DATA_HOME": str(root / "data"),
-    })
     report: dict
     try:
-        current = uuid.UUID(thread_id) if isinstance(thread_id, str) else None
-        if current is None or current.version != 7 or str(current) != thread_id:
+        current = uuid.UUID(interface_thread_id) \
+            if isinstance(interface_thread_id, str) else None
+        if (current is None or current.version != 7
+                or str(current) != interface_thread_id):
             raise RuntimeError("current CODEX_THREAD_ID is not a canonical UUIDv7")
-        source = codex_process_source(os.getpid(), thread_id)
+        live_source = codex_process_source(os.getpid(), interface_thread_id)
+        proved_source, interface_receipt_sha256 = _verified_interface_source(
+            interface_thread_id)
+        compared = ("thread_id", "ancestor_pid", "ancestor_start_identity", "uid")
+        if any(live_source.get(key) != proved_source.get(key) for key in compared):
+            raise RuntimeError("current process no longer matches sealed Interface proof")
+        claim_id = str(uuid.uuid4())
+        _atomic_json(home / "state" / "interface-codex.json", {
+            "schema": 1, "home": str(home), "thread_id": interface_thread_id,
+            "claim_id": claim_id, "ancestor_pid": live_source["ancestor_pid"],
+            "ancestor_start_identity": live_source["ancestor_start_identity"],
+            "uid": live_source["uid"], "registered_at": time.time(),
+            "acceptance_proof_sha256": interface_receipt_sha256,
+        })
 
-        # Read-only registration uses the current public Codex home so the
-        # external Interface thread can be observed. It is stopped before the
-        # same Fleet home starts the isolated lifecycle app-server.
-        client = CodexHostClient.ensure(home, ready_timeout=20, idle_timeout=120)
-        cleanup["registration_host"] = "running"
-        registration_processes = _process_record(client)
-        launched_processes.append(("registration", registration_processes))
-        fleet.FLEET_HOME = home
-        with redirect_stdout(io.StringIO()):
-            fleet.cmd_interface_register(SimpleNamespace(
-                codex_thread=thread_id, session_id=None,
-                _fleet_home_explicit=True))
-        interface_claim = read_interface_claim(home)
-        if (interface_claim is None
-                or interface_claim.get("thread_id") != thread_id
-                or interface_claim.get("ancestor_pid") != source["ancestor_pid"]):
-            raise RuntimeError("live home Interface claim did not bind current process")
-        client.call({"operation_id": f"live-registration-stop-{uuid.uuid4()}",
-                     "method": "host/shutdown", "payload": {}}, timeout=5)
-        if not client.wait_for_exit(5):
-            raise RuntimeError("registration host did not stop")
-        cleanup["registration_host"] = "shutdown"
-        process_exit_checks.append(_process_exit_check(
-            "registration-post-exit", registration_processes))
-        client = None
-        _wait_stale_host(home)
-
+        # Use the already-authenticated installed surface. The harness never
+        # reads/copies auth files and never names an existing provider thread.
         client = CodexHostClient.ensure(
             home, env=live_env, ready_timeout=20, idle_timeout=120)
-        cleanup["first_lifecycle_host"] = "running"
+        cleanup["first_host"] = "running"
         first_processes = _process_record(client)
-        launched_processes.append(("first-lifecycle", first_processes))
+        launched_processes.append(("first", first_processes))
         first_generation = client.generation
         rate_limits = _rpc(client, f"live-rate-{uuid.uuid4()}",
                            "account/rateLimits/read", {}, timeout=15)
         if _quota_blocked(rate_limits):
             raise RuntimeError("public rate-limit evidence reports no capacity")
-        started = _rpc(client, f"live-thread-{uuid.uuid4()}", "thread/start", {
-            "cwd": str(home), "model": "gpt-5.6-luna",
+
+        thread_operation_id = f"live-thread-{uuid.uuid4()}"
+        started = _rpc(client, thread_operation_id, "thread/start", {
+            "cwd": str(worktree), "model": "gpt-5.6-luna",
             "approvalPolicy": "never", "sandbox": "read-only",
             "ephemeral": False,
             "baseInstructions": (
-                "Return only JSON matching the supplied output schema. "
-                "Never call tools."),
+                f"Acceptance tag {acceptance_tag}. Return only JSON matching "
+                "the supplied output schema. Never call tools."),
         }, mutation=True, timeout=20)
         provider_thread = started.get("thread") if isinstance(started, dict) else None
         provider_thread_id = provider_thread.get("id") \
             if isinstance(provider_thread, dict) else None
-        if not isinstance(provider_thread_id, str) or provider_thread_id == thread_id:
+        if (not isinstance(provider_thread_id, str)
+                or provider_thread_id == interface_thread_id):
             raise RuntimeError("thread/start did not return a distinct provider thread")
-        turns.append(_live_turn(client, provider_thread_id, "BOOT"))
-        if turns[-1]["observed_turn_count"] != 1:
-            raise RuntimeError("boot created a duplicate turn")
+        returned_cwds = {provider_thread.get("cwd"), started.get("cwd")}
+        sandbox = started.get("sandbox")
+        if (returned_cwds != {str(worktree)}
+                or started.get("model") != "gpt-5.6-luna"
+                or started.get("approvalPolicy") != "never"
+                or started.get("approvalsReviewer") != "user"
+                or not isinstance(sandbox, dict)
+                or sandbox.get("type") != "readOnly"):
+            raise RuntimeError("thread/start effective cwd/model/policy mismatched")
+        cleanup["provider_thread"] = "created"
+
+        boot = _live_turn(
+            client, provider_thread_id, "BOOT", tracker=turn_tracker)
+        turns.append(boot)
 
         client.call({"operation_id": f"live-first-stop-{uuid.uuid4()}",
                      "method": "host/shutdown", "payload": {}}, timeout=5)
         if not client.wait_for_exit(5):
             raise RuntimeError("first lifecycle host did not stop")
-        cleanup["first_lifecycle_host"] = "shutdown"
+        cleanup["first_host"] = "shutdown"
         process_exit_checks.append(_process_exit_check(
-            "first-lifecycle-post-exit", first_processes))
+            "first-post-exit", first_processes))
         client = None
         _wait_stale_host(home)
 
         client = CodexHostClient.ensure(
             home, env=live_env, ready_timeout=20, idle_timeout=120)
-        cleanup["second_lifecycle_host"] = "running"
+        cleanup["second_host"] = "running"
         second_processes = _process_record(client)
-        launched_processes.append(("second-lifecycle", second_processes))
+        launched_processes.append(("second", second_processes))
         second_generation = client.generation
         if second_generation == first_generation:
             raise RuntimeError("lifecycle host restart retained its generation")
         recovered = _result_thread(_rpc(
             client, f"live-restart-read-{uuid.uuid4()}", "thread/read",
-            {"threadId": provider_thread_id, "includeTurns": True}, timeout=15),
+            {"threadId": provider_thread_id, "includeTurns": False}, timeout=15),
             "restart thread/read")
-        recovered_turns = recovered.get("turns")
         if (recovered.get("id") != provider_thread_id
-                or not isinstance(recovered_turns, list)
-                or [item.get("id") for item in recovered_turns]
-                != [turns[0]["turn_id"]]):
-            raise RuntimeError("restart did not recover exactly the boot turn")
-        turns.append(_live_turn(client, provider_thread_id, "WAKE"))
-        if turns[-1]["observed_turn_count"] != 2:
-            raise RuntimeError("idle wake did not produce exactly one successor turn")
+                or recovered.get("cwd") != str(worktree)):
+            raise RuntimeError("restart did not recover the exact tagged thread")
+        recovered_evidence = client.call({
+            "operation_id": f"live-restart-evidence-{uuid.uuid4()}",
+            "method": "public-evidence/read",
+            "payload": {"thread_id": provider_thread_id,
+                        "turn_id": boot["turn_id"]},
+        }, timeout=5).result
+        if (not isinstance(recovered_evidence, dict)
+                or recovered_evidence.get("turn_status") != "completed"
+                or recovered_evidence.get("usage") != boot["usage"]):
+            raise RuntimeError("restart lost durable boot result or usage evidence")
+
+        wake = _live_turn(
+            client, provider_thread_id, "WAKE", tracker=turn_tracker)
+        turns.append(wake)
+        body_records = [row for row in OperationJournal(home, "acceptance").records()
+                        if row.get("public_method") in {"thread/start", "turn/start"}]
+        expected_body_ids = {
+            thread_operation_id, boot["operation_id"], wake["operation_id"]}
+        if ({row.get("operation_id") for row in body_records} != expected_body_ids
+                or sorted(row.get("public_method") for row in body_records)
+                != ["thread/start", "turn/start", "turn/start"]
+                or any(row.get("state") != "committed" for row in body_records)):
+            raise RuntimeError("body journal does not prove one thread and two turns")
 
         report = {
             "mode": "live", "overall": "PASS",
             "protocol": {"codex_version": manifest["codex_version"],
                          "schema_sha256": manifest["schema_sha256"]},
-            "auth": "chatgpt", "api_key_used": False,
-            "interface": {"thread_id": thread_id,
-                          "claim_id": interface_claim["claim_id"],
-                          "ancestor_pid": source["ancestor_pid"],
-                          "external_thread_written": False},
+            "auth": "chatgpt-current-codex-home", "api_key_used": False,
+            "isolation": {
+                "acceptance_tag": acceptance_tag, "cwd": str(worktree),
+                "interface_proof_sha256": interface_receipt_sha256,
+                "interface_thread_touched": False,
+                "existing_thread_methods": [],
+            },
             "lifecycle": {
                 "thread_id": provider_thread_id,
+                "thread_start_operation_id": thread_operation_id,
                 "model": "gpt-5.6-luna", "approval_policy": "never",
                 "sandbox": "read-only", "turn_limit": 2,
                 "per_turn_deadline_seconds": 45, "output_limit_bytes": 64,
@@ -1102,6 +1129,8 @@ def run_live() -> dict:
                 "second_generation": second_generation,
                 "restart_recovered_exact_boot_turn": True,
                 "turns": turns,
+                "body_journal_operation_ids": [
+                    row["operation_id"] for row in body_records],
             },
             "rate_limits_sha256": _canonical_sha256(rate_limits),
             "duplicate_body_count": 0, "retry_count": 0,
@@ -1109,18 +1138,48 @@ def run_live() -> dict:
     except Exception as exc:
         report = {"mode": "live", "overall": "BLOCKED",
                   "reason": f"{type(exc).__name__}: {str(exc)[:300]}",
-                  "interface_thread_id": thread_id,
+                  "interface_thread_id": interface_thread_id,
                   "provider_thread_id": provider_thread_id,
                   "accepted_turns": turns, "retry_count": 0}
     finally:
-        fleet.FLEET_HOME = original_fleet_home
+        if provider_thread_id is not None and client is not None:
+            if turn_tracker["active_turn_id"] is not None:
+                try:
+                    _rpc(client, f"live-final-interrupt-{uuid.uuid4()}",
+                         "turn/interrupt", {"threadId": provider_thread_id,
+                                            "turnId": turn_tracker["active_turn_id"]},
+                         mutation=True, timeout=10)
+                except Exception:
+                    pass
+            for method in ("thread/archive", "thread/delete"):
+                operation_id = f"live-{method.split('/')[-1]}-{uuid.uuid4()}"
+                try:
+                    _rpc(client, operation_id, method,
+                         {"threadId": provider_thread_id},
+                         mutation=True, timeout=15)
+                    cleanup_operations.append({
+                        "operation_id": operation_id, "method": method,
+                        "thread_id": provider_thread_id, "state": "committed",
+                    })
+                except Exception as exc:
+                    cleanup_operations.append({
+                        "operation_id": operation_id, "method": method,
+                        "thread_id": provider_thread_id, "state": "failed",
+                        "error": f"{type(exc).__name__}: {str(exc)[:160]}",
+                    })
+                    break
+            if [row["state"] for row in cleanup_operations] == [
+                    "committed", "committed"]:
+                cleanup["provider_thread"] = "archived-and-deleted"
+            else:
+                report["overall"] = "BLOCKED"
+                report["reason"] = "new acceptance thread cleanup did not commit exactly once"
         if client is not None:
             try:
                 client.call({"operation_id": f"live-cleanup-{uuid.uuid4()}",
                              "method": "host/shutdown", "payload": {}}, timeout=3)
                 client.wait_for_exit(3)
-                for key in ("second_lifecycle_host", "first_lifecycle_host",
-                            "registration_host"):
+                for key in ("second_host", "first_host"):
                     if cleanup[key] == "running":
                         cleanup[key] = "shutdown"
                         break
@@ -1145,13 +1204,20 @@ def run_live() -> dict:
         for label, processes in launched_processes:
             process_exit_checks.append(_process_exit_check(
                 f"{label}-post-cleanup", processes))
+        cleanup["operations"] = cleanup_operations
         cleanup["reference_pid_samples"] = reference_samples
         cleanup["process_exit_checks"] = process_exit_checks
         cleanup["tree_removed"] = not root.exists()
         report["cleanup"] = cleanup
+        if (not all(row["passed"] for row in process_exit_checks)
+                or not cleanup["tree_removed"]):
+            report["overall"] = "BLOCKED"
+            report["reason"] = "host/app-server or disposable worktree cleanup failed"
     input_bytes = json.dumps({
         "model": "gpt-5.6-luna", "turns": ["BOOT", "WAKE"],
         "turn_limit": 2, "deadline_seconds": 45, "output_limit_bytes": 64,
+        "cleanup": ["thread/archive", "thread/delete"],
+        "existing_thread_methods": [],
     }, sort_keys=True).encode("utf-8")
     return _seal_report(report, input_bytes)
 

@@ -192,17 +192,35 @@ def test_checked_interface_live_receipt_has_no_provider_mutation():
     assert all(row["passed"] for row in report["cleanup"]["process_exit_checks"])
 
 
-def test_checked_bounded_live_receipt_stopped_before_inference_and_retry():
+def test_checked_bounded_live_receipt_proves_exact_blocker_and_cleanup():
     report = json.loads(BOUNDED_LIVE_RECEIPT.read_text(encoding="utf-8"))
 
     assert report["overall"] == "BLOCKED"
-    assert "authentication required to read rate limits" in report["reason"]
-    assert report["provider_thread_id"] is None
+    assert "list_turns is not supported yet" in report["reason"]
+    assert report["provider_thread_id"]
     assert report["accepted_turns"] == []
     assert report["retry_count"] == 0
+    assert [row["method"] for row in report["cleanup"]["operations"]] == [
+        "thread/archive", "thread/delete"]
+    assert all(row["state"] == "committed"
+               for row in report["cleanup"]["operations"])
+    assert report["cleanup"]["provider_thread"] == "archived-and-deleted"
     assert report["cleanup"]["disposable_tree"] == "removed"
     assert report["cleanup"]["tree_removed"] is True
     assert all(row["passed"] for row in report["cleanup"]["process_exit_checks"])
+
+
+def test_corrected_live_path_never_enumerates_or_resumes_existing_threads():
+    source = HARNESS.read_text(encoding="utf-8")
+    start = source.index("def run_live() -> dict:")
+    end = source.index("\ndef main() -> int:", start)
+    live_source = source[start:end]
+
+    assert '"thread/list"' not in live_source
+    assert '"thread/resume"' not in live_source
+    assert '"thread/turns/list"' not in live_source
+    assert '"includeTurns": True' not in live_source
+    assert '"includeTurns": False' in live_source
 
 
 @pytest.mark.skipif(
@@ -218,7 +236,7 @@ def test_live_public_protocol_minimal_turn():
         pytest.skip(f"BLOCKED: {report['reason']}")
     assert completed.returncode == 0
     assert report["overall"] == "PASS"
-    assert report["auth"] == "chatgpt"
+    assert report["auth"] == "chatgpt-current-codex-home"
     assert report["api_key_used"] is False
     lifecycle = report["lifecycle"]
     assert lifecycle["turn_limit"] == 2
@@ -229,6 +247,12 @@ def test_live_public_protocol_minimal_turn():
                for turn in lifecycle["turns"])
     assert lifecycle["restart_recovered_exact_boot_turn"] is True
     assert report["retry_count"] == 0
+    assert report["isolation"]["interface_thread_touched"] is False
+    assert report["isolation"]["existing_thread_methods"] == []
+    assert [row["method"] for row in report["cleanup"]["operations"]] == [
+        "thread/archive", "thread/delete"]
+    assert all(row["state"] == "committed"
+               for row in report["cleanup"]["operations"])
     assert report["cleanup"]["disposable_tree"] == "removed"
     assert report["cleanup"]["tree_removed"] is True
 
