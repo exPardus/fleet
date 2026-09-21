@@ -1,20 +1,21 @@
 {
   "accepted_turns": [],
   "cleanup": {
+    "cleanup_host": "not_started",
     "disposable_tree": "removed",
     "first_host": "shutdown",
     "operations": [
       {
         "method": "thread/archive",
-        "operation_id": "live-archive-fe8b946f-6577-45df-b4d2-569f42435236",
+        "operation_id": "live-archive-d49f849e-025f-40c5-a63c-73d4d77e8628",
         "state": "committed",
-        "thread_id": "01a0c263-701d-76d1-a4be-1fee5f8e266a"
+        "thread_id": "01a0c277-7402-7381-87f2-23cf7fc7086e"
       },
       {
         "method": "thread/delete",
-        "operation_id": "live-delete-0b584af4-d193-43c0-a786-cf70edd1aadb",
+        "operation_id": "live-delete-4b2efebf-4598-4319-9cf6-2e53e06abe3a",
         "state": "committed",
-        "thread_id": "01a0c263-701d-76d1-a4be-1fee5f8e266a"
+        "thread_id": "01a0c277-7402-7381-87f2-23cf7fc7086e"
       }
     ],
     "process_exit_checks": [
@@ -34,12 +35,12 @@
   "evidence_hashes": {
     "input_fixture_sha256": "ad0067c6b3f00b70951c0dd028b91b40b23a32b8d624cea2db8dfa494a7aa281",
     "output_hash_scope": "canonical JSON excluding evidence_hashes.output_payload_sha256",
-    "output_payload_sha256": "18b7be13c05d968cdd3873c9f3f53842bed6fb27537ebce5b2800ff62fb3a8c7"
+    "output_payload_sha256": "7d654f0447c363c4a66d79fe7f141cf971ff05b9506e3ca5a12b25071a5a6100"
   },
   "interface_thread_id": "01a0bf53-3f27-7080-933a-ad650f42baec",
   "mode": "live",
   "overall": "BLOCKED",
-  "provider_thread_id": "01a0c263-701d-76d1-a4be-1fee5f8e266a",
-  "reason": "HostRejected: app-server request failed (-32601): list_turns is not supported yet",
+  "provider_thread_id": "01a0c277-7402-7381-87f2-23cf7fc7086e",
+  "reason": "RuntimeError: BOOT turn ended as failed",
   "retry_count": 0
 }

@@ -241,7 +241,7 @@ def test_checked_bounded_live_receipt_proves_exact_blocker_and_cleanup():
     report = json.loads(BOUNDED_LIVE_RECEIPT.read_text(encoding="utf-8"))
 
     assert report["overall"] == "BLOCKED"
-    assert "list_turns is not supported yet" in report["reason"]
+    assert report["reason"] == "RuntimeError: BOOT turn ended as failed"
     assert report["provider_thread_id"]
     assert report["accepted_turns"] == []
     assert report["retry_count"] == 0
