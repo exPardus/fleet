@@ -1,0 +1,73 @@
+{
+  "protocol": "MLB fixture forecast rubric v1.0 (unchanged)",
+  "supersedes": "mlb-forecast-packets-20260921.json",
+  "packet_commit": "656868e",
+  "packet_sha256": "563086ae7b2d2e0376b9801e38dc9f1149a17aac91781ef7c3aeb5cc654e2c04",
+  "analysis_completed_utc": "2026-09-21T16:58:23Z",
+  "endpoint_checks": [
+    {
+      "source_url": "https://statsapi.mlb.com/api/v1.1/game/{game_id}/feed/live",
+      "retrieved_at_utc": "2026-09-21T16:55:25Z",
+      "status": "HTTP 200",
+      "note": "corrected endpoint returned probable starters for all three fixtures"
+    },
+    {
+      "source_url": "https://statsapi.mlb.com/api/v1/schedule?sportId=1&startDate=2026-09-21&endDate=2026-09-22&language=en&hydrate=probablePitcher",
+      "retrieved_at_utc": "2026-09-21T16:55:25Z",
+      "status": "HTTP 200",
+      "note": "schedule hydrate independently returned the same probable starters"
+    }
+  ],
+  "forecasts": [
+    {
+      "sport": "MLB",
+      "fixture_id": "MLB:824787",
+      "scheduled_start_utc": "2026-09-21T22:35:00Z",
+      "team_a": "Toronto Blue Jays",
+      "team_b": "Baltimore Orioles",
+      "forecast_at_utc": "2026-09-21T16:58:23Z",
+      "pick": "abstain",
+      "confidence_grade": "ABSTAIN",
+      "feature_scores": {"starting_pitcher": 1, "season_offense": null, "recent_offense": null, "bullpen": null, "venue": null},
+      "total_score": null,
+      "coverage": 0.2,
+      "abstain_reasons": ["OPS+ is required but unavailable from the returned official team-stat shape", "exact last-10-game OPS and bullpen ERA window are unavailable in the retrieved evidence"],
+      "evidence": [
+        {"feature": "starting_pitcher", "source_url": "https://statsapi.mlb.com/api/v1.1/game/824787/feed/live", "retrieved_at_utc": "2026-09-21T16:55:25Z", "value_team_a": "Trey Yesavage (xERA 3.40)", "value_team_b": "Shane Baz (xERA 4.21)", "note": "Statcast player pages supplied 2026 xERA; Team A scores +1 under rubric thresholds"},
+        {"feature": "season_offense", "source_url": "https://statsapi.mlb.com/api/v1/teams/141/stats?stats=season&group=hitting&season=2026", "retrieved_at_utc": "2026-09-21T16:56:00Z", "note": "OPS returned, OPS+ required; no score"},
+        {"feature": "recent_offense", "source_url": "https://statsapi.mlb.com/api/v1/teams/141/stats?stats=byDateRange&startDate=2026-09-12&endDate=2026-09-20&group=hitting&season=2026", "retrieved_at_utc": "2026-09-21T16:56:00Z", "note": "date-range OPS returned, exact last-10-game window not established; no score"},
+        {"feature": "bullpen", "source_url": "https://statsapi.mlb.com/api/v1/teams/141/stats?stats=byDateRange&startDate=2026-09-07&endDate=2026-09-20&group=pitching&season=2026", "retrieved_at_utc": "2026-09-21T16:56:00Z", "note": "team pitching aggregate does not isolate bullpen; no score"}
+      ]
+    },
+    {
+      "sport": "MLB",
+      "fixture_id": "MLB:824221",
+      "scheduled_start_utc": "2026-09-21T22:40:00Z",
+      "team_a": "Washington Nationals",
+      "team_b": "Detroit Tigers",
+      "forecast_at_utc": "2026-09-21T16:58:23Z",
+      "pick": "abstain",
+      "confidence_grade": "ABSTAIN",
+      "feature_scores": {"starting_pitcher": null, "season_offense": null, "recent_offense": null, "bullpen": null, "venue": null},
+      "total_score": null,
+      "coverage": 0.0,
+      "abstain_reasons": ["Statcast xERA unavailable for one or both confirmed starters", "required offense and bullpen features not fully available"],
+      "evidence": [{"feature": "starting_pitcher", "source_url": "https://statsapi.mlb.com/api/v1.1/game/824221/feed/live", "retrieved_at_utc": "2026-09-21T16:55:25Z", "value_team_a": "DJ Herz (xERA unavailable)", "value_team_b": "River Ryan (xERA unavailable)", "note": "probable starters present; required xERA absent"}]
+    },
+    {
+      "sport": "MLB",
+      "fixture_id": "MLB:823169",
+      "scheduled_start_utc": "2026-09-22T01:45:00Z",
+      "team_a": "Minnesota Twins",
+      "team_b": "San Francisco Giants",
+      "forecast_at_utc": "2026-09-21T16:58:23Z",
+      "pick": "abstain",
+      "confidence_grade": "ABSTAIN",
+      "feature_scores": {"starting_pitcher": null, "season_offense": null, "recent_offense": null, "bullpen": null, "venue": null},
+      "total_score": null,
+      "coverage": 0.0,
+      "abstain_reasons": ["Statcast xERA unavailable for one or both confirmed starters", "required offense and bullpen features not fully available"],
+      "evidence": [{"feature": "starting_pitcher", "source_url": "https://statsapi.mlb.com/api/v1.1/game/823169/feed/live", "retrieved_at_utc": "2026-09-21T16:55:25Z", "value_team_a": "Zebby Matthews (xERA unavailable)", "value_team_b": "Blade Tidwell (xERA unavailable)", "note": "probable starters present; required xERA absent"}]
+    }
+  ]
+}
