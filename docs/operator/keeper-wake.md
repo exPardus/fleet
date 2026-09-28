@@ -23,8 +23,14 @@ through a parked decision — a dead or limited body cannot answer the decision
 itself, so that page is what gets a replacement running or respects the reset
 horizon regardless.
 
-A stale idle body must have a live PID in its current body’s SID union before a wake is allowed.
-Stale state without a live body pages the interface. Busy, missing, ambiguous,
+A stale idle body is woken when it has a live PID in its current body’s SID union.
+Without a live PID, a stale holder is still woken, not dispatched, when its
+registry row is idle and unarchived and it owns a working lane (by lineage,
+adopted lineage, or a spawner in the holder’s SID union); supervisor-shaped
+rows do not count as lanes. If that send finds the body gone, the row turns
+`dead-suspected`, the tick pages the send failure, and the next tick returns
+`DISPATCH`. Any other stale state without a live body pages the interface
+(`DISPATCH`). Busy, missing, ambiguous,
 handoff, or changed-claim observations never authorize a second supervisor.
 Successful delivery alone is not a fresh heartbeat or evidence of completed
 work. Ordinary page deduplication remains; a limited body's horizon controls
