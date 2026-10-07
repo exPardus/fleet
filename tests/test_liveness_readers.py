@@ -314,6 +314,7 @@ class TestTheCensus:
         censused = {
             "_roster_live_sids", "_releaser_live_sids", "_releaser_is_roster_live",
             "_roster_entry_has_life_signal", "_record_is_live",
+            "_clean_current_sid_is_live",
             # `sup-guard`'s own liveness reader (w66). It IS a Q1 reader: it
             # decides which roster sids are alive, and the whole two-live-body
             # guard rests on its answer. Note it requires a non-empty pid and

@@ -42,6 +42,44 @@ def test_clean_dead_only_archives_brief_and_journal_before_removal(
     assert "archived evidence" in out
 
 
+def test_clean_dead_only_protects_sticky_dead_row_with_live_roster_session(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(fleet, "FLEET_HOME", tmp_path)
+    for sub in ("state", "logs", "mailbox", "state/briefs", "state/journals"):
+        (tmp_path / sub).mkdir()
+    (tmp_path / "state" / "worker-settings.json").write_text(
+        "{}", encoding="utf-8")
+    monkeypatch.setattr(fleet, "current_caller_session", lambda: None)
+    monkeypatch.setattr(fleet, "_supervisor_gate", lambda *a, **k: None)
+
+    sid = "sid-live-dead-row"
+    record = fleet.new_worker_record(
+        sid, str(tmp_path), "task", "acceptEdits", dispatch_kind="bg")
+    record["status"] = "dead"  # stale/sticky registry status
+    fleet.save_registry({"workers": {"w1": record}})
+    fleet.brief_file_path("w1").write_text("brief", encoding="utf-8")
+    fleet.journal_file_path("w1").write_text("journal", encoding="utf-8")
+
+    def roster(argv, **kwargs):
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{
+                "sessionId": sid, "state": "working", "status": "busy",
+                "pid": 4321,
+            }]),
+            stderr="",
+        )
+
+    assert fleet.cmd_clean(
+        argparse.Namespace(yes=True, dead_only=True, tombstones=False),
+        run=roster, which=lambda _: "claude") == 0
+    assert "w1" in fleet.load_registry()["workers"]
+    assert fleet.brief_file_path("w1").read_text(encoding="utf-8") == "brief"
+    assert fleet.journal_file_path("w1").read_text(encoding="utf-8") == "journal"
+    assert not fleet.archive_root().exists()
+    assert "spared w1" in capsys.readouterr().out
+
+
 def test_clean_dead_only_archives_native_codex_thread_mail_and_claim(
         tmp_path, monkeypatch):
     monkeypatch.setattr(fleet, "FLEET_HOME", tmp_path)
