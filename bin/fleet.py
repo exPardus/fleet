@@ -11144,9 +11144,9 @@ def cmd_clean(args, run=subprocess.run, which=shutil.which) -> int:
             print(f"removed {n} (no session id recorded: {sid!r}; "
                   f"sid-keyed files skipped){suffix}")
 
-    if not removed and not spared:
+    if not removed and not spared and not clean_archive_failures:
         print("nothing to clean -- no dead workers")
-    return 0
+    return 1 if clean_archive_failures else 0
 
 
 # Archive terminal native workers into evidence directories and retain registry

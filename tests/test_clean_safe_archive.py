@@ -188,7 +188,7 @@ def test_clean_rolls_back_partial_archive_move(tmp_path, monkeypatch):
 
     assert fleet.cmd_clean(
         argparse.Namespace(yes=True, dead_only=True, tombstones=False),
-        run=roster, which=lambda _: "claude") == 0
+        run=roster, which=lambda _: "claude") == 1
 
     assert journal.read_text(encoding="utf-8") == "journal"
     assert brief.read_text(encoding="utf-8") == "brief"
@@ -219,10 +219,12 @@ def test_clean_refuses_when_evidence_cannot_be_archived(tmp_path, monkeypatch,
 
     assert fleet.cmd_clean(
         argparse.Namespace(yes=True, dead_only=True, tombstones=False),
-        run=roster, which=lambda _: "claude") == 0
+        run=roster, which=lambda _: "claude") == 1
     assert "w1" in fleet.load_registry()["workers"]
     assert brief.exists()
-    assert "could not archive" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "could not archive" in captured.err
+    assert "nothing to clean" not in captured.out
 
 
 def test_clean_never_unlinks_mailbox_written_after_lock_release(

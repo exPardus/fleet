@@ -451,7 +451,8 @@ the TTL -- with no `claude rm`, and Codex lanes still count toward the combined 
 - **`fleet clean` evidence guard:** before deleting a dead worker's brief, journal,
   task, outcome, mailbox, ceiling, or log files, clean moves any present artifacts
   to a recoverable `logs/archive/<name>/` directory and prints that location. If a
-  move fails, clean leaves the registry row and source files untouched for retry.
+  move fails, clean leaves the registry row and source files untouched for retry
+  and returns exit 1 so callers cannot mistake the refusal for an empty sweep.
   The final mailbox rescan and row deletion occur under one `fleet.lock` hold;
   after that hold is released, clean never unlinks mailbox content, so a late
   delivery remains in the inbox (or in the archive from the rescan) for recovery.
