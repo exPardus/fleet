@@ -201,21 +201,22 @@ class TestTheSpareIsNarrowAndSelfReleasing:
         assert fleet.main(["clean", "--yes"]) == 0
         assert BODY not in _workers()
 
-    def test_an_ordinary_dead_worker_is_still_swept_in_the_release_window(
+    def test_an_ordinary_dead_worker_with_live_sid_is_spared_in_release_window(
             self, sup_home, monkeypatch, capsys):
-        # A released claim must not make every dead record unsweepable -- only
-        # the record that carries the releasing body's sid.
+        # A released claim must not make every dead record unsweepable, but a
+        # row whose own current sid is roster-live is protected independently.
         _install(_record(RELEASER))
         _install(_record("sid-other", status="dead"), name=OTHER)
         _stand_down()
         _roster(monkeypatch, RELEASER, "sid-other")
         assert fleet.main(["clean", "--yes"]) == 0
-        assert OTHER not in _workers(), "the spare leaked onto an unrelated worker"
+        assert OTHER in _workers(), "clean deleted a row with a live current sid"
         assert BODY in _workers()
 
-    def test_a_held_claim_spares_nothing(self, sup_home, monkeypatch, capsys):
-        # Keyed on a RELEASED claim. A live held claim wedges nothing, so a
-        # dead record whose sid the holder happens to match is ordinary refuse.
+    def test_a_held_claim_does_not_override_live_sid_protection(
+            self, sup_home, monkeypatch, capsys):
+        # Keyed on a RELEASED claim. A live held claim wedges nothing, but a
+        # dead record whose sid is roster-live remains protected by clean.
         _install(_record(RELEASER, status="dead"))
         beat = fleet.now_iso()
         value = fleet.mint_nonce()
@@ -226,7 +227,7 @@ class TestTheSpareIsNarrowAndSelfReleasing:
              "lineage_id": "lin-20260101T000000Z-aaaa"})
         _roster(monkeypatch, RELEASER)
         assert fleet.main(["clean", "--yes"]) == 0
-        assert BODY not in _workers()
+        assert BODY in _workers()
 
 
 # --- 3. THE OPERATOR CAN SEE IT ---------------------------------------------

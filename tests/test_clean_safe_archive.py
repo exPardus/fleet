@@ -80,6 +80,73 @@ def test_clean_dead_only_protects_sticky_dead_row_with_live_roster_session(
     assert "spared w1" in capsys.readouterr().out
 
 
+def test_clean_default_protects_sticky_dead_row_with_live_roster_session(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(fleet, "FLEET_HOME", tmp_path)
+    for sub in ("state", "logs", "mailbox", "state/briefs", "state/journals"):
+        (tmp_path / sub).mkdir()
+    (tmp_path / "state" / "worker-settings.json").write_text(
+        "{}", encoding="utf-8")
+    monkeypatch.setattr(fleet, "current_caller_session", lambda: None)
+    monkeypatch.setattr(fleet, "_supervisor_gate", lambda *a, **k: None)
+
+    sid = "sid-live-default-dead"
+    record = fleet.new_worker_record(
+        sid, str(tmp_path), "task", "acceptEdits", dispatch_kind="bg")
+    record["status"] = "dead"
+    fleet.save_registry({"workers": {"w1": record}})
+
+    def roster(argv, **kwargs):
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{
+                "sessionId": sid, "state": "working", "status": "busy",
+                "pid": 4322,
+            }]),
+            stderr="",
+        )
+
+    assert fleet.cmd_clean(
+        argparse.Namespace(yes=True, dead_only=False, tombstones=False),
+        run=roster, which=lambda _: "claude") == 0
+    assert "w1" in fleet.load_registry()["workers"]
+    assert "spared w1" in capsys.readouterr().out
+
+
+def test_clean_dead_only_protects_live_retired_sid(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(fleet, "FLEET_HOME", tmp_path)
+    for sub in ("state", "logs", "mailbox", "state/briefs", "state/journals"):
+        (tmp_path / sub).mkdir()
+    (tmp_path / "state" / "worker-settings.json").write_text(
+        "{}", encoding="utf-8")
+    monkeypatch.setattr(fleet, "current_caller_session", lambda: None)
+    monkeypatch.setattr(fleet, "_supervisor_gate", lambda *a, **k: None)
+
+    current = "sid-dead-current"
+    retired = "sid-live-retired"
+    record = fleet.new_worker_record(
+        current, str(tmp_path), "task", "acceptEdits", dispatch_kind="bg")
+    record.update({"status": "dead", "retired_sids": [retired]})
+    fleet.save_registry({"workers": {"w1": record}})
+
+    def roster(argv, **kwargs):
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{
+                "sessionId": retired, "state": "working", "status": "busy",
+                "pid": 4323,
+            }]),
+            stderr="",
+        )
+
+    assert fleet.cmd_clean(
+        argparse.Namespace(yes=True, dead_only=True, tombstones=False),
+        run=roster, which=lambda _: "claude") == 0
+    assert "w1" in fleet.load_registry()["workers"]
+    assert "spared w1" in capsys.readouterr().out
+
+
 def test_clean_dead_only_archives_native_codex_thread_mail_and_claim(
         tmp_path, monkeypatch):
     monkeypatch.setattr(fleet, "FLEET_HOME", tmp_path)

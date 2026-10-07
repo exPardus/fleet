@@ -453,10 +453,10 @@ the TTL -- with no `claude rm`, and Codex lanes still count toward the combined 
   to a recoverable `logs/archive/<name>/` directory and prints that location. If a
   move fails, clean leaves the registry row and source files untouched for retry
   and returns exit 1 so callers cannot mistake the refusal for an empty sweep.
-  In the `--dead-only` tier, a current roster entry carrying `status` or `pid`
-  also protects that row even when its registry status is the sticky `dead`
-  value; clean neither archives nor deletes evidence for a currently live
-  session.
+  In every ordinary clean tier, a current or retired roster entry carrying
+  `status` or `pid` also protects that row even when its registry status is the
+  sticky `dead` value; clean neither archives nor deletes evidence for a live
+  session. `--tombstones` retains its no-probe semantics for archived rows.
   The final mailbox rescan and row deletion occur under one `fleet.lock` hold;
   after that hold is released, clean never unlinks mailbox content, so a late
   delivery remains in the inbox (or in the archive from the rescan) for recovery.
