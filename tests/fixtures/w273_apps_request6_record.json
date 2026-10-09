@@ -1,0 +1,55 @@
+{
+  "created_at": 1791522953.3557,
+  "generation": "094567e6-a415-41a5-85e6-6a9674ab31e2",
+  "home": "/Users/altaiavdil/Proga/expardus/apps",
+  "item_id": "exec-b813fcd3-cf69-40dc-9e86-9667096375ba",
+  "key": "7ee5312da63058e2a55e83843f2db50e05d00c18d4d0f25e1e95fa472033f714",
+  "method": "item/commandExecution/requestApproval",
+  "offered_decisions": [
+    "accept",
+    "acceptForSession",
+    "decline",
+    "cancel",
+    "acceptWithExecpolicyAmendment"
+  ],
+  "params": {
+    "availableDecisions": [
+      "accept",
+      {
+        "acceptWithExecpolicyAmendment": {
+          "execpolicy_amendment": [
+            "gh",
+            "pr",
+            "view"
+          ]
+        }
+      },
+      "cancel"
+    ],
+    "command": "/bin/zsh -lc 'gh pr view 17 -R expardus/tap --json number,url,isDraft,mergeStateStatus,headRefName,headRefOid,statusCheckRollup'",
+    "commandActions": [
+      {
+        "command": "gh pr view 17 -R expardus/tap --json number,url,isDraft,mergeStateStatus,headRefName,headRefOid,statusCheckRollup",
+        "type": "unknown"
+      }
+    ],
+    "cwd": "/Users/altaiavdil/Proga/expardus/apps/tap/tap-wt-ci-edge-fix",
+    "environmentId": "local",
+    "itemId": "exec-b813fcd3-cf69-40dc-9e86-9667096375ba",
+    "kind": "command",
+    "proposedExecpolicyAmendment": [
+      "gh",
+      "pr",
+      "view"
+    ],
+    "reason": "May I read Tap PR #17's exact GitHub head, draft state, merge status, and hosted checks to verify its READY gate?",
+    "startedAtMs": 1791522953338,
+    "threadId": "01a11f16-3ff3-7b20-bad2-a23c656db527",
+    "turnId": "01a11f16-404f-7633-af5a-91a6750dee88"
+  },
+  "request_id": 6,
+  "schema": 1,
+  "state": "pending",
+  "thread_id": "01a11f16-3ff3-7b20-bad2-a23c656db527",
+  "turn_id": "01a11f16-404f-7633-af5a-91a6750dee88"
+}

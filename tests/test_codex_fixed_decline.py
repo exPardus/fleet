@@ -1,13 +1,14 @@
 """Fixed, typed old-host supervisor denial; synthetic homes and provider only."""
 
 import base64
+import ast
 import copy
 import hashlib
 import hmac
+import json
 import os
 from pathlib import Path
 import socket
-import subprocess
 import sys
 import threading
 from types import ModuleType, SimpleNamespace
@@ -21,16 +22,47 @@ from test_codex_supervisor_approval import (
     approval_home, response_args)
 
 
-OLD = "dd693da24733debc5573473ac429136daea53ab3"
+OLD = "a1ee4e66385a6452eb29a1a6371112d309e884b9"
 OLD_HOST_SHA256 = fleet.FIXED_DECLINE_OLD_HOST_SHA256
+OLD_CLIENT_SHA256 = "0a1d334480e908d9a5345713997cd6eb823f2c30b861d3abdb16c9a3534a7704"
+FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures"
+
+
+def _source_segment(raw, name):
+    lines = raw.splitlines(keepends=True)
+    node = next(node for node in ast.parse(raw).body
+                if getattr(node, "name", None) == name)
+    return "".join(lines[node.lineno - 1:node.end_lineno])
+
+
+def test_exact_a1ee_store_contract_matches_runtime():
+    code = (FIXTURE_DIR / "w273_a1ee_fleet_codex.py").read_bytes()
+    assert hashlib.sha256(code).hexdigest() == OLD_CLIENT_SHA256
+    current = (Path(fleet_codex.__file__)).read_text()
+    source = code.decode("utf-8")
+    for name in ("CodexApprovalStore", "_approval_decision", "_approval_key",
+                 "read_pending_requests"):
+        assert _source_segment(source, name) == _source_segment(current, name)
+
+
+def test_actual_apps_request6_store_offers_decline_from_reviewed_a1ee_semantics():
+    # Hub's public record, reserialized as a fixture; its reported original raw
+    # file SHA remains separate act-time evidence and is not claimed here.
+    record = json.loads((FIXTURE_DIR / "w273_apps_request6_record.json").read_text())
+    assert record["generation"] == "094567e6-a415-41a5-85e6-6a9674ab31e2"
+    assert type(record["request_id"]) is int and record["request_id"] == 6
+    assert "decline" not in record["params"]["availableDecisions"]
+    assert "decline" in record["offered_decisions"]
+    assert fleet_codex.CodexApprovalStore._offered(
+        record["method"], record["params"]) == record["offered_decisions"]
+    assert fleet_codex._approval_decision(
+        record["method"], "decline", record["params"]) == {"decision": "decline"}
 
 
 def old_dispatcher(source):
-    code = subprocess.check_output(
-        ["git", "show", f"{OLD}:bin/fleet_codex_host.py"],
-        cwd=Path(__file__).resolve().parents[1])
+    code = (FIXTURE_DIR / "w273_a1ee_fleet_codex_host.py").read_bytes()
     assert hashlib.sha256(code).hexdigest() == OLD_HOST_SHA256
-    module = ModuleType("w267_exact_old_host")
+    module = ModuleType("w273_exact_a1ee_host")
     module.__file__ = f"{OLD}:bin/fleet_codex_host.py"
     sys.modules[module.__name__] = module
     exec(compile(code, module.__file__, "exec"), module.__dict__)
@@ -42,7 +74,7 @@ def old_dispatcher(source):
 
 
 class OldBridge:
-    """Reviewed current client envelopes through the real dd693 dispatcher."""
+    """Reviewed current client envelopes through the exact a1ee dispatcher."""
 
     generation = GEN
     host_pid = 1234

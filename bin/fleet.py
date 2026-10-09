@@ -8472,7 +8472,7 @@ def _settle_codex_supervisor_approval(
 # bytes after process start; the operator procedure must separately prove the
 # loaded process provenance before invoking this compatibility command.
 FIXED_DECLINE_OLD_HOST_SHA256 = (
-    "24229e6968836b407c3b8c32ecad58eb78a7906884b4fdf5759ba16fb3e515f7")
+    "ef4516e021043984f7aee4d408d6c9292393def4696353bf3a01d71b3aa2036b")
 
 
 def _fixed_decline_request_id(raw, kind):
