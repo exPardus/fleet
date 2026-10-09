@@ -821,6 +821,29 @@ class WorkerVerbClient:
         self.commits.append(operation_id)
 
 
+def _item_page_unavailable(client, *, newest_turn_id=None):
+    from fleet_codex import HostUnavailable
+
+    original_call = client.call
+    methods = []
+
+    def call(operation, timeout):
+        method = operation.get("payload", {}).get("method")
+        methods.append(method)
+        if method == "thread/items/list":
+            raise HostUnavailable("Codex host response was lost")
+        reply = original_call(operation, timeout)
+        if method == "thread/turns/list":
+            turn = reply.result["data"][0]
+            reply.result["data"][0] = dict(
+                turn, id=newest_turn_id or turn["id"],
+                itemsView="notLoaded", items=[])
+        return reply
+
+    client.call = call
+    return methods
+
+
 class BlockingResumeClient(WorkerVerbClient):
     def __init__(self, lane, **kwargs):
         super().__init__(lane, **kwargs)
@@ -1042,6 +1065,31 @@ def test_doctor_repair_reconciles_pre_fix_dead_suspected_completion(
     assert stored["provider_status"] == "notLoaded"
     assert [op["payload"]["method"] for op in client.operations] == [
         "thread/read"]
+
+
+def test_doctor_repair_uses_exact_turn_metadata_when_item_page_is_unavailable(
+        native_home, monkeypatch):
+    from fleet_codex import HostUnavailable
+
+    home, lane = native_home
+    _install_record(lane, status="dead-suspected", adapter_state="uncertain")
+    _write_turn_evidence(home)
+    client = WorkerVerbClient(
+        lane, provider_status="idle", turn_status="completed")
+    methods = _item_page_unavailable(client)
+    monkeypatch.setattr(fleet, "_codex_existing_client", lambda _home: client)
+    binding = fleet._codex_worker_binding(
+        "cx-native", fleet.load_registry()["workers"]["cx-native"])
+    with pytest.raises(HostUnavailable, match="response was lost"):
+        fleet._codex_worker_observe(binding)
+    methods.clear()
+
+    assert fleet._reconcile_dead_suspected_codex_completions() == ["cx-native"]
+    assert methods == ["thread/read", "thread/turns/list", "thread/turns/list"]
+    stored = fleet.load_registry()["workers"]["cx-native"]
+    assert stored["status"] == stored["adapter_state"] == "idle"
+    assert stored["codex_thread_id"] == THREAD_ID
+    assert stored["codex_turn_id"] == TURN_ID
 
 
 @pytest.mark.parametrize(
@@ -1325,6 +1373,98 @@ def test_native_worker_send_steers_busy_or_wakes_idle_same_thread(
     record = fleet.load_registry()["workers"]["cx-native"]
     assert record["codex_turn_id"] == expected_turn
     assert record["status"] == "working"
+
+
+def test_native_worker_send_after_exact_completion_needs_no_item_page(
+        native_home, monkeypatch):
+    home, lane = native_home
+    _install_record(lane, status="dead-suspected", adapter_state="uncertain")
+    _write_turn_evidence(home)
+    client = WorkerVerbClient(
+        lane, provider_status="idle", turn_status="completed")
+    methods = _item_page_unavailable(client)
+    monkeypatch.setattr(fleet, "_codex_existing_client", lambda _home: client)
+
+    assert fleet._reconcile_dead_suspected_codex_completions() == ["cx-native"]
+    assert fleet._cmd_send_codex("cx-native", "continue safely") == 0
+
+    assert methods == [
+        "thread/read", "thread/turns/list", "thread/turns/list",
+        "thread/read", "thread/turns/list", "thread/turns/list",
+        "turn/start",
+    ]
+    stored = fleet.load_registry()["workers"]["cx-native"]
+    assert stored["codex_thread_id"] == THREAD_ID
+    assert stored["codex_turn_id"] == NEXT_TURN_ID
+    assert stored["status"] == "working"
+    assert len(client.commits) == 1
+
+
+@pytest.mark.parametrize("case", ["missing-evidence", "became-active",
+                                    "different-newest-turn"])
+def test_native_worker_send_metadata_exception_stays_closed(
+        native_home, monkeypatch, case):
+    from fleet_codex import HostUnavailable
+
+    home, lane = native_home
+    _install_record(lane, status="idle", adapter_state="idle",
+                    provider_status="idle")
+    if case != "missing-evidence":
+        _write_turn_evidence(home)
+    client = WorkerVerbClient(
+        lane, provider_status="active" if case == "became-active" else "idle",
+        turn_status="inProgress" if case == "became-active" else "completed")
+    methods = _item_page_unavailable(
+        client, newest_turn_id=(NEXT_TURN_ID
+                                if case == "different-newest-turn" else None))
+    monkeypatch.setattr(fleet, "_codex_existing_client", lambda _home: client)
+
+    if case == "different-newest-turn":
+        with pytest.raises(fleet.FleetCliError, match="bound turn"):
+            fleet._cmd_send_codex("cx-native", "must not start")
+    else:
+        with pytest.raises(HostUnavailable, match="response was lost"):
+            fleet._cmd_send_codex("cx-native", "must not start")
+
+    assert "turn/start" not in methods
+    assert "turn/steer" not in methods
+    stored = fleet.load_registry()["workers"]["cx-native"]
+    assert stored["codex_turn_id"] == TURN_ID
+    assert "pending_operation" not in stored
+
+
+def test_native_worker_completed_send_loses_full_row_cas_to_concurrent_change(
+        native_home, monkeypatch):
+    home, lane = native_home
+    _install_record(lane, status="idle", adapter_state="idle",
+                    provider_status="idle")
+    _write_turn_evidence(home)
+    client = WorkerVerbClient(
+        lane, provider_status="idle", turn_status="completed")
+    methods = _item_page_unavailable(client)
+    original_call = client.call
+
+    def change_row_after_public_read(operation, timeout):
+        reply = original_call(operation, timeout)
+        if (operation.get("payload", {}).get("method") == "thread/turns/list"
+                and methods.count("thread/turns/list") == 2):
+            with fleet.fleet_lock():
+                data = fleet.load_registry()
+                data["workers"]["cx-native"]["last_operation_id"] = "concurrent-op"
+                fleet.save_registry(data)
+        return reply
+
+    client.call = change_row_after_public_read
+    monkeypatch.setattr(fleet, "_codex_existing_client", lambda _home: client)
+
+    with pytest.raises(fleet.FleetCliError, match="changed concurrently"):
+        fleet._cmd_send_codex("cx-native", "must not start")
+
+    assert "turn/start" not in methods
+    assert "thread/items/list" not in methods
+    stored = fleet.load_registry()["workers"]["cx-native"]
+    assert stored["last_operation_id"] == "concurrent-op"
+    assert "pending_operation" not in stored
 
 
 def test_native_worker_send_resumes_live_thread_after_host_generation_change(

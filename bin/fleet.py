@@ -2464,12 +2464,12 @@ def _codex_paged_thread_read(client, thread_id: str, generation: str,
 
 
 def _codex_worker_observe(binding: CodexWorkerBinding, client=None,
-                          *, require_full=False) -> dict:
+                          *, require_full=False, hydrate_items=True) -> dict:
     """Read one exact worker thread/turn through the existing home host."""
     client = client or _codex_existing_client(FLEET_HOME)
     observation = _codex_paged_thread_read(
         client, binding.thread_id, binding.host_generation, "worker-read",
-        hydrate_turn=binding.turn_id)
+        hydrate_turn=binding.turn_id if hydrate_items else None)
     if observation.generation != binding.host_generation:
         raise FleetCliError(
             f"{binding.name}: native Codex host generation changed; "
@@ -4220,7 +4220,8 @@ def recompute_worker_native(name: str, record: dict, roster_entries: list) -> di
 
 
 def recompute_worker_codex(name: str, record: dict,
-                           run=subprocess.run, which=shutil.which) -> dict:
+                           run=subprocess.run, which=shutil.which,
+                           *, metadata_only=False) -> dict:
     """Derive a Codex verdict through its record-local adapter."""
     updated = dict(record)
     updated.pop("waiting_for_permission", None)
@@ -4233,7 +4234,8 @@ def recompute_worker_codex(name: str, record: dict,
         try:
             binding = _codex_worker_binding(name, record)
             completed_evidence = _codex_worker_has_completed_evidence(binding)
-            observed = _codex_worker_observe(binding)
+            observed = _codex_worker_observe(
+                binding, hydrate_items=not metadata_only)
         except (FleetCliError, OSError, ValueError):
             updated["status"] = "dead-suspected"
             updated["adapter_state"] = "uncertain"
@@ -8592,6 +8594,7 @@ def _cmd_send_codex_native(name, message, rec, *, allow_limited=False):
         rec.get("pending_operation") is None
         and rec.get("status") == "dead-suspected"
         and rec.get("adapter_state") == "uncertain")
+    completed_idle = False
     if not restart_candidate:
         _guard_codex_worker_operation(
             name, rec, "send", allowed_statuses=allowed_statuses,
@@ -8606,8 +8609,24 @@ def _cmd_send_codex_native(name, message, rec, *, allow_limited=False):
             _guard_codex_worker_operation(
                 name, rec, "send", allowed_statuses=allowed_statuses,
                 allowed_adapter_states=allowed_adapter_states)
-        observed = _codex_worker_observe(
-            binding, client=client, require_full=True)
+        completed_idle = (
+            not allow_limited
+            and rec.get("status") == "idle"
+            and rec.get("adapter_state") == "idle"
+            and rec.get("provider_status") == "idle"
+            and _codex_worker_has_completed_evidence(binding))
+        if completed_idle:
+            # Starting a successor turn needs the exact current turn's
+            # completed status, not its possibly oversized item history.
+            observed = _codex_worker_observe(
+                binding, client=client, hydrate_items=False)
+            if (observed["provider_status"] != "idle"
+                    or observed["turn_status"] != "completed"):
+                observed = _codex_worker_observe(
+                    binding, client=client, require_full=True)
+        else:
+            observed = _codex_worker_observe(
+                binding, client=client, require_full=True)
     _guard_codex_worker_operation(
         name, rec, "send", allowed_statuses=allowed_statuses,
         allowed_adapter_states=allowed_adapter_states)
@@ -8628,7 +8647,8 @@ def _cmd_send_codex_native(name, message, rec, *, allow_limited=False):
     _reserve_codex_worker_operation(
         binding, operation_id, method,
         allowed_statuses=allowed_statuses,
-        allowed_adapter_states=allowed_adapter_states)
+        allowed_adapter_states=allowed_adapter_states,
+        expected_record=rec if completed_idle else None)
     try:
         append_mailbox(binding.thread_id, message)
     except BaseException as exc:
@@ -12636,7 +12656,11 @@ def _reconcile_dead_suspected_codex_completions() -> list[str]:
             binding = _codex_worker_binding(name, before)
             if not _codex_worker_has_completed_evidence(binding):
                 continue
-            updated = recompute_worker_codex(name, before)
+            # A completed verdict needs the exact latest turn and status, not
+            # its item text. Large item pages can be unavailable even when
+            # the stable public turn metadata and durable evidence are sound.
+            updated = recompute_worker_codex(
+                name, before, metadata_only=True)
         except (FleetCliError, OSError, ValueError):
             continue
         if updated.get("status") != "idle":
