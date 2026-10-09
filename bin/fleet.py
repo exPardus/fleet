@@ -2249,6 +2249,18 @@ def _codex_wait_summaries(record: dict) -> list[dict]:
     } for wait in waits]
 
 
+def _codex_current_waits(record: dict) -> list[dict]:
+    """Treat every nonstale unresolved or unreadable callback as a wait."""
+    return [wait for wait in _codex_wait_summaries(record)
+            if wait.get("stale") is not True]
+
+
+def _require_no_codex_current_waits(name: str, record: dict) -> None:
+    if _codex_current_waits(record):
+        raise FleetCliError(
+            f"{name}: unresolved native Codex callback wait; refusing send")
+
+
 def _provider_codex_id(value, label):
     """Validate a UUIDv7 returned by the provider; shape never grants authority."""
     if not isinstance(value, str):
@@ -2344,6 +2356,29 @@ def _codex_worker_has_completed_evidence(binding: CodexWorkerBinding) -> bool:
     evidence = _codex_public_evidence_file(binding)
     return (isinstance(evidence, dict)
             and evidence.get("turn_status") == "completed")
+
+
+def _codex_worker_has_complete_result_evidence(
+        binding: CodexWorkerBinding) -> bool:
+    """Require the full exact result before skipping public item hydration."""
+    if binding.record.get("pending_operation") is not None:
+        return False
+    evidence = _codex_public_evidence_file(binding)
+    if evidence is None:
+        return False
+    if type(evidence.get("schema")) is not int or evidence["schema"] != 1:
+        raise FleetCliError(f"{binding.name}: durable result schema is malformed")
+    if evidence.get("turn_status") != "completed":
+        if evidence.get("turn_status") in {"failed", "interrupted"}:
+            return False
+        raise FleetCliError(f"{binding.name}: durable turn status is malformed")
+    _validate_codex_worker_result_evidence(binding, evidence)
+    if (not isinstance(evidence.get("result_text"), str)
+            or not isinstance(evidence.get("result_item_id"), str)
+            or evidence.get("result_truncated") is not False):
+        raise FleetCliError(
+            f"{binding.name}: completed durable result item is incomplete")
+    return True
 
 
 def _codex_error_code(turn: dict) -> str | None:
@@ -4243,10 +4278,11 @@ def recompute_worker_codex(name: str, record: dict,
         status, adapter_state = _codex_worker_status(observed)
         if status == "dead-suspected" and completed_evidence and observed["turn_status"] == "completed":
             status, adapter_state = "idle", "idle"
-        waits = _codex_wait_summaries(record)
-        current_waits = [wait for wait in waits if not wait.get("stale")]
-        if any(wait.get("state") in {"unknown", "unreadable"}
-               for wait in current_waits):
+        current_waits = _codex_current_waits(record)
+        if metadata_only and (observed["active_flags"] or current_waits):
+            status, adapter_state = "dead-suspected", "uncertain"
+        elif any(wait.get("state") in {"unknown", "unreadable"}
+                 for wait in current_waits):
             status, adapter_state = "dead-suspected", "uncertain"
         elif observed["provider_status"] == "active" and current_waits:
             status, adapter_state = "working", "waiting"
@@ -8614,7 +8650,7 @@ def _cmd_send_codex_native(name, message, rec, *, allow_limited=False):
             and rec.get("status") == "idle"
             and rec.get("adapter_state") == "idle"
             and rec.get("provider_status") == "idle"
-            and _codex_worker_has_completed_evidence(binding))
+            and _codex_worker_has_complete_result_evidence(binding))
         if completed_idle:
             # Starting a successor turn needs the exact current turn's
             # completed status, not its possibly oversized item history.
@@ -8641,6 +8677,7 @@ def _cmd_send_codex_native(name, message, rec, *, allow_limited=False):
             and observed.get("error_code") in _CODEX_LIMIT_ERRORS):
         raise FleetCliError(
             f"{name}: worker is limited -- use `fleet resume-limited {name}`")
+    _require_no_codex_current_waits(name, rec)
 
     operation_id = f"worker-send-{uuid.uuid4()}"
     method = "turn/steer" if provider == "active" else "turn/start"
@@ -8649,6 +8686,11 @@ def _cmd_send_codex_native(name, message, rec, *, allow_limited=False):
         allowed_statuses=allowed_statuses,
         allowed_adapter_states=allowed_adapter_states,
         expected_record=rec if completed_idle else None)
+    try:
+        _require_no_codex_current_waits(name, rec)
+    except BaseException:
+        _clear_codex_worker_operation(binding, operation_id)
+        raise
     try:
         append_mailbox(binding.thread_id, message)
     except BaseException as exc:
@@ -12654,7 +12696,7 @@ def _reconcile_dead_suspected_codex_completions() -> list[str]:
     for name, before in candidates.items():
         try:
             binding = _codex_worker_binding(name, before)
-            if not _codex_worker_has_completed_evidence(binding):
+            if not _codex_worker_has_complete_result_evidence(binding):
                 continue
             # A completed verdict needs the exact latest turn and status, not
             # its item text. Large item pages can be unavailable even when
@@ -12663,10 +12705,9 @@ def _reconcile_dead_suspected_codex_completions() -> list[str]:
                 name, before, metadata_only=True)
         except (FleetCliError, OSError, ValueError):
             continue
-        if updated.get("status") != "idle":
+        if (updated.get("status") != "idle"
+                or updated.get("waiting_for_permission")):
             continue
-        updated = dict(updated)
-        updated.pop("waiting_for_permission", None)
         prepared[name] = (before, updated)
 
     if not prepared:
