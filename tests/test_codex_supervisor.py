@@ -394,10 +394,13 @@ class PolicyRestoreLifecycleClient(JournalLifecycleClient):
 
 class EvidenceLifecycleClient(FakeLifecycleClient):
     def __init__(self, home, *, usage=None, error_code=None,
+                 error_message=None, rate_result=None,
                  durable_result=True, include_result_truncated=True, **kwargs):
         super().__init__(home, **kwargs)
         self.usage = usage
         self.error_code = error_code
+        self.error_message = error_message
+        self.rate_result = rate_result if rate_result is not None else {}
         self.durable_result = durable_result
         self.include_result_truncated = include_result_truncated
 
@@ -421,10 +424,18 @@ class EvidenceLifecycleClient(FakeLifecycleClient):
                     evidence["result_truncated"] = False
             if self.error_code is not None:
                 evidence["error_code"] = self.error_code
+            if self.error_message is not None:
+                evidence["error_message"] = self.error_message
             return SimpleNamespace(
                 operation_id=operation["operation_id"],
                 generation=self.generation, payload_digest="8" * 64,
                 result=evidence)
+        if operation["payload"].get("method") == "account/rateLimits/read":
+            self.operations.append(operation)
+            return SimpleNamespace(
+                operation_id=operation["operation_id"],
+                generation=self.generation, payload_digest="9" * 64,
+                result=self.rate_result)
         return super().call(operation, timeout)
 
 
@@ -1134,6 +1145,9 @@ def test_native_completed_result_requires_complete_durable_item_evidence(
         ("idle", "interrupted", None, "interrupted", "idle"),
         ("notLoaded", "failed", None, "dead-suspected", "uncertain"),
         ("systemError", "failed", None, "dead-suspected", "uncertain"),
+        ("systemError", "failed", "internalServerError",
+         "dead-suspected", "uncertain"),
+        ("systemError", "failed", "usageLimitExceeded", "limited", "idle"),
     ],
 )
 def test_native_result_persists_busy_idle_limit_and_dead_distinctions(
@@ -1151,7 +1165,56 @@ def test_native_result_persists_busy_idle_limit_and_dead_distinctions(
     assert record["status"] == expected_status
     assert record["adapter_state"] == expected_adapter
     if error_code == "usageLimitExceeded":
-        assert record["limit_kind"] == "usageLimitExceeded"
+        assert record["limit_kind"] == "usage_limit"
+    else:
+        assert record.get("limit_kind") is None
+
+
+SUPERVISOR_LIMIT_MESSAGE = (
+    "You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage "
+    "to purchase more credits or try again at Oct 27th, 2026 12:37 PM.")
+
+
+@pytest.mark.parametrize("thread_status", ["systemError", "idle"])
+def test_native_result_parks_supervisor_usage_limit_with_parsed_reset(
+        supervisor_home, monkeypatch, thread_status):
+    from datetime import datetime, timezone
+    name, _ = _seed_native_supervisor(supervisor_home)
+    client = EvidenceLifecycleClient(
+        supervisor_home, thread_status=thread_status, turn_status="failed",
+        result_text=None, error_code="usageLimitExceeded",
+        error_message=SUPERVISOR_LIMIT_MESSAGE)
+    monkeypatch.setattr(fleet, "_codex_existing_client", lambda _home: client)
+
+    assert fleet.cmd_result(SimpleNamespace(name="supervisor")) == 1
+
+    record = fleet.load_registry()["workers"][name]
+    assert record["status"] == "limited"
+    assert record["adapter_state"] == "idle"
+    assert record["limit_kind"] == "usage_limit"
+    assert record["codex_error_code"] == "usageLimitExceeded"
+    assert record["limit_reset_at"] == datetime(
+        2026, 10, 27, 12, 37).astimezone(timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_native_result_supervisor_limit_reset_falls_back_to_rate_read(
+        supervisor_home, monkeypatch):
+    name, _ = _seed_native_supervisor(supervisor_home)
+    client = EvidenceLifecycleClient(
+        supervisor_home, thread_status="systemError", turn_status="failed",
+        result_text=None, error_code="usageLimitExceeded",
+        error_message="You've hit your usage limit.",
+        rate_result={"ordinaryUsageAllowed": False,
+                     "primary": {"resetsAt": 4070908800}})
+    monkeypatch.setattr(fleet, "_codex_existing_client", lambda _home: client)
+
+    assert fleet.cmd_result(SimpleNamespace(name="supervisor")) == 1
+
+    record = fleet.load_registry()["workers"][name]
+    assert record["status"] == "limited"
+    assert record["ordinary_usage_allowed"] is False
+    assert record["limit_reset_at"] == "2099-01-01T00:00:00Z"
 
 
 def test_wrong_home_native_binding_pages_without_provider_call(
