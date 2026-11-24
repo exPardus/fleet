@@ -1029,7 +1029,7 @@ def _quarantine_artifacts() -> list:
       * `_doctor_check_registry` (:15917) -- a renamed-away path is not readable.
       * `_identity_abstention_note` (:18977) -- name the incident-specific absence.
       * `_print_snapshot_table` (:8616) -- render the stale-ok explanation.
-      * `_tombstone_releasing_body` (:20715) -- render the release explanation.
+      * `_tombstone_releasing_body` (:20737) -- render the release explanation.
     Restore the artifact's contents before removing it to re-arm the readers.    """
     return _quarantine_artifacts_at(state_dir())
 
@@ -18016,9 +18016,9 @@ def _releaser_is_roster_live(claim, live_sids: set, registry=None) -> bool:
     Both boot and lifecycle gates use this pure predicate, with IO supplied by
     callers. _releaser_live_sids owns the tombstone and fork-steer age boundaries.
     The sid union handles forks whose claim still names their earlier session;
-    sites that already key on the union (`:4387, :4422, :4452, :4491, :4528, :4584, :4663, :5732, :12626, :12789, :13054, :13278, :13314, :13556, :13557, :13645, :13655, :13666, :13764, :14285, :14560, :14561, :14596, :14684, :17968, :20868, :20880, :21027, :24800, :24801, :24901, :24965, :25027, :26056, :26058, :26095, :26623, :29593`).
+    sites that already key on the union (`:4387, :4422, :4452, :4491, :4528, :4584, :4663, :5732, :12626, :12789, :13054, :13278, :13314, :13556, :13557, :13645, :13655, :13666, :13764, :14285, :14560, :14561, :14596, :14684, :17968, :20890, :20902, :21049, :24822, :24823, :24923, :24987, :25049, :26078, :26080, :26117, :26645, :29615`).
     No foreign sid enters a record's retired_sids: every writer appends the record's
-    OWN prior sid alone: :10896, :11670, :16256, :27555. This makes union identity
+    OWN prior sid alone: :10896, :11670, :16256, :27577. This makes union identity
     safe; the age boundary distinguishes respawn.
     Missing registry data falls back to the bare sid comparison.
     """
@@ -18722,7 +18722,7 @@ def _supervisor_gate(verb, nonce=None, now=None, send_target=None):
     # a moved claim or supervisor-shaped husk does not qualify. Other verbs stay gated.
     # SAFETY INVARIANT: no foreign sid enters retired_sids; each
     # writer appends that record's OWN prior sid alone (:10896, :11670, :16256,
-    # :27555) -- so union identity cannot make one body answer for another.
+    # :27577) -- so union identity cannot make one body answer for another.
     # Read registry identity without quarantine; unreadable data declines the carve-out.
     if verb == "send" and send_target is not None:
         # `_registry_records_or_none`, NEVER `load_registry`: this gate is read-only.
@@ -19817,6 +19817,23 @@ def _wave_sync_merges(repo, base, run=subprocess.run) -> set:
     return sync
 
 
+def _wave_github_merge_lane(repo, subject, run=subprocess.run, workers=None, aliases=None):
+    match = re.match(r"^Merge pull request #\d+ from [^/\s]+/(\S+)", subject)
+    if not match:
+        return None
+    branch = match.group(1)
+    candidates = [branch]
+    for prefix in ("fleet/", "lane/"):
+        if branch.startswith(prefix) and len(branch) > len(prefix):
+            candidates.append(branch[len(prefix):])
+    for token in candidates:
+        worktree, _name, record = _wave_lane_join(
+            repo, token, run=run, workers=workers, aliases=aliases)
+        if record is not None:
+            return token, _wave_record_substrate(repo, worktree, record=record)
+    return None
+
+
 def _wave_merge_audit(repo, base, run=subprocess.run, aliases=None):
     """Return ``(lanes, unparsed)`` for merge commits in ``base..HEAD``.
     ``lanes`` holds every worker merge whose subject matches `merge(<lane>):`,
@@ -19837,6 +19854,11 @@ def _wave_merge_audit(repo, base, run=subprocess.run, aliases=None):
         commit, _, subject = line.partition("\t")
         match = re.search(r"^merge\(([^)]+)\):", subject, re.IGNORECASE)
         if not match:
+            gh_lane = _wave_github_merge_lane(repo, subject, run=run, workers=workers,
+                                              aliases=aliases)
+            if gh_lane is not None:
+                lanes.append((gh_lane[0], gh_lane[1], commit[:7]))
+                continue
             if sync is None:
                 sync = _wave_sync_merges(repo, base, run=run)
             if commit.strip() not in sync:
