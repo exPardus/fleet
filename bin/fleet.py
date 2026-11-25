@@ -13977,11 +13977,36 @@ def _terminal_lane_idle_spare(record: dict, sid: str, entry: dict) -> bool:
             and entry.get("pid") not in (None, "", 0))
 
 
+# Long-lived peer categories: automatic reap and idle stop never take these rows,
+# whatever their age, roster state or landing. `fleet archive NAME` still can.
+LONG_LIVED_CATEGORIES_DEFAULT = frozenset({"kernel"})
+
+
+def long_lived_categories() -> frozenset:
+    """`state/config.json` "gc.keep_categories" (list of strings) plus the
+    built-in defaults; a malformed value keeps the defaults."""
+    try:
+        data = json.loads(config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    raw = data.get("gc") if isinstance(data, dict) else None
+    extra = raw.get("keep_categories") if isinstance(raw, dict) else None
+    if not isinstance(extra, list):
+        extra = []
+    return LONG_LIVED_CATEGORIES_DEFAULT | {c for c in extra
+                                            if isinstance(c, str) and c}
+
+
+def _is_long_lived_record(record) -> bool:
+    category = record.get("category") if isinstance(record, dict) else None
+    return isinstance(category, str) and category in long_lived_categories()
+
+
 def _reap_protection(name: str, record: dict, roster_entries: list, claim,
                      reap_caller_sid=None):
     """Return the shared whole-record veto for automatic reaping.
     Protect the caller, ambiguous/unreadable ownership, current claim/incarnation,
-    pending mail and any current/retired sid with a PID or nonidle roster status,
+    long-lived categories (`long_lived_categories`), pending mail and any current/retired sid with a PID or nonidle roster status,
     except an idle PID-bearing retired spare on a terminal lane row."""
     sids = _record_sids(record)
     caller = reap_caller_sid or current_caller_session()
@@ -14004,6 +14029,8 @@ def _reap_protection(name: str, record: dict, roster_entries: list, claim,
             and _is_supervisor_shaped(name)
             and name.split("|")[1] == claim.get("incarnation_id")):
         return "current-incarnation"
+    if _is_long_lived_record(record):
+        return "long-lived-category"
     for member in _record_sids(record):
         if _reap_mail_pending(member):
             return "unread-mail"
@@ -14059,8 +14086,9 @@ def _reap_eligible(name: str, record: dict, roster_entries: list, claim,
 
 def _archive_eligible(name, record, roster_entries, now,
                       ttl_hours=ARCHIVE_TTL_HOURS_DEFAULT,
-                      reap=False, reap_caller_sid=None):
+                      reap=False, reap_caller_sid=None, explicit=False):
     """Return eligibility or the first failed gate, protecting the claim holder first.
+    Sweeps (any call without explicit=True) never take a long-lived category row.
     Indeterminate claims protect supervisor-shaped names only. Internal reap=True
     first applies age-independent eligibility and shared PID/mail/claim vetoes.
     TTL eligibility requires native/unarchived, idle/dead/interrupted, current sid
@@ -14074,6 +14102,8 @@ def _archive_eligible(name, record, roster_entries, now,
     if holder is True or (holder is None and
                           (name == SUPERVISOR_BODY_NAME or _is_supervisor_shaped(name))):
         return (False, "supervisor claim-holder -- protected while live (§7.2)")
+    if not explicit and _is_long_lived_record(record):
+        return (False, "long-lived-category")
     if _is_codex_record(record):
         return _archive_eligible_codex(record, now, ttl_hours)
     if not is_native(record):
@@ -14085,8 +14115,11 @@ def _archive_eligible(name, record, roster_entries, now,
                                          reap_caller_sid)
         if eligible or reason not in ("lane-not-terminal", "session-not-idle"):
             return eligible, reason
-        # TTL fallback retains the shared PID/mail/claim vetoes; daemon-confirmed dead
-        # rows can qualify through the age-independent path without a result or TTL.
+        # Automatic reap never archives an ordinary row for age alone: an idle,
+        # never-landed row may be a long-lived peer. Only supervisor-shaped bodies
+        # keep the TTL fallback, with the shared PID/mail/claim vetoes.
+        if not (name == SUPERVISOR_BODY_NAME or _is_supervisor_shaped(name)):
+            return eligible, reason
     status = record.get("status")
     if status not in ("idle", "dead", "interrupted"):
         return (False, f"status:{status}")
@@ -14438,7 +14471,8 @@ def cmd_archive(args, run=subprocess.run, which=shutil.which,
     now = datetime.now(timezone.utc)
     verdicts = {n: _archive_eligible(n, before[n], roster_entries, now,
                                     ttl_hours=ttl_hours, reap=reap,
-                                    reap_caller_sid=reap_caller_sid)
+                                    reap_caller_sid=reap_caller_sid,
+                                    explicit=name is not None and not reap)
                for n in names}
 
     if dry_run:
@@ -14921,6 +14955,7 @@ def idle_stop_candidates(workers: dict, entries: list, *, now=None, ttl_minutes=
         if (not isinstance(rec, dict) or rec.get("archived_at")
                 or _is_supervisor_shaped(name) or _is_codex_record(rec)
                 or rec.get("dispatch_kind") != "bg"
+                or _is_long_lived_record(rec)
                 or rec.get("status") == "attached"
                 or (only is not None and name not in only)
                 or (owned is not None and name not in owned)
@@ -15111,7 +15146,9 @@ SUPERVISOR_REAP_RULE = (
     "except an idle PID-bearing retired spare on a landed/abandoned row. The "
     "calling body's SID union and rows with overlapping SID ownership "
     "are also protected. Record landing as lane_state=landed or abandoned in the registry "
-    "(or a matching outcome kind); a result alone is not a landing. "
+    "(or a matching outcome kind); a result alone is not a landing, and an idle "
+    "unlanded row is never reaped for age. Long-lived categories (kernel, "
+    "gc.keep_categories) are never reaped. "
     "Before any dispatch, allow at most 3 live worker sessions total across Claude "
     "and Codex (a Codex lane counts as one), and require at least 1.5 GB available "
     "memory. Reaping is automatic; supervisors do not run fleet autoclean or fleet "

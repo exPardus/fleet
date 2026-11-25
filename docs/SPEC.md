@@ -696,7 +696,7 @@ mail and no live background task, and the current sid when the row recomputes
 `idle`, has no unread mail and no live background task, and is `lane_state` landed or
 abandoned or has been idle (latest outcome, else `last_activity`) longer than
 `gc.idle_ttl_minutes` (default 30; 0 or null turns the TTL off). Never stopped:
-supervisor-shaped rows, Codex rows, attached rows, the caller's SID union, and any
+supervisor-shaped rows, long-lived category rows (`kernel`, `gc.keep_categories`), Codex rows, attached rows, the caller's SID union, and any
 row carrying a protected sid — the registered interface (`state/interface-session`,
 or the thread in `state/interface-codex.json`) and the supervisor claim's sid
 union. An interface registration that names no readable sid (`interface-pane`
@@ -732,9 +732,16 @@ TTL. Result-only idle workers are not treated as landed. Current claim/incarnati
 pending successors, unread/claimed mail and live PID or busy-status evidence
 protect a row; PID/mail checks include retired sids, except an idle PID-bearing
 retired daemon spare on a landed/abandoned row. Roster absence alone is not
-daemon-dead evidence. The legacy TTL fallback remains for ordinary older completed
-workers, with the same stronger PID/mail protections in autoclean. Manual archive
-keeps its existing TTL contract. Crash-resumes and husks share the same whole-row protection. Automatic archive
+daemon-dead evidence. Automatic reap never archives an ordinary row for age
+alone: an idle, never-landed row stays, whatever its age or result history (it may
+be a long-lived peer). Only supervisor-shaped bodies keep the legacy TTL fallback,
+with the same stronger PID/mail protections. **Long-lived categories** -- built-in
+`kernel`, plus any string in `state/config.json` `gc.keep_categories` (a list;
+malformed values keep the default) -- are never reaped (veto
+`long-lived-category`, whatever their landing or roster state), never archived by
+an unnamed `fleet archive` sweep, and never idle-stopped. `fleet archive NAME`
+still archives such a row on explicit request. Manual archive keeps its existing
+TTL contract. Crash-resumes and husks share the same whole-row protection. Automatic archive
 leaves mailbox files in place, including mail that arrives during evidence moves.
 Lifecycle calls explicitly carry the validated caller SID through the pass:
 the caller's whole current/retired SID union is protected even after release or
@@ -760,7 +767,7 @@ the TTL -- with no `claude rm`, and Codex lanes still count toward the combined 
   after that hold is released, clean never unlinks mailbox content, so a late
   delivery remains in the inbox (or in the archive from the rescan) for recovery.
   Cleaning an already-archived tombstone still removes its existing archive tree.
-- **`fleet autoclean`** (@4812): the scheduled first-class command (D1 — an ordinary mutating CLI verb; views untouched). Tier 1 (default-on) = the age-independent reap criterion above, then the legacy archive TTL fallback. Tier 2 (default-on) = daemon-husk removal under the sid-based **default-deny ownership discriminator** (owned ∧ ¬protected ∧ roster-not-live ∧ no pending mail; owned-evidence = registry sids/retired sids + archive-dir sid files + events sids, @4626-4688); refuses when the registry is absent-but-evidence-exists (F1) or any `fleet.json.corrupt.*` quarantine artifact exists (NEW-1); foreign sessions — above all the operator's own — are untouchable. Tier 3 (default-OFF, `--expire-tombstones-hours`) = registry tombstone expiry, deleting no files. `RegistryCorruptError` aborts the whole run; other tier failures are isolated. Run stamp `state/autoclean-last-run.json` + `autoclean_run`/`husk_removed`/`tombstone_expired` events.
+- **`fleet autoclean`** (@4812): the scheduled first-class command (D1 — an ordinary mutating CLI verb; views untouched). Tier 1 (default-on) = the age-independent reap criterion above (landing or daemon-confirmed death; the legacy archive TTL fallback applies to supervisor-shaped bodies only; long-lived categories are never taken). Tier 2 (default-on) = daemon-husk removal under the sid-based **default-deny ownership discriminator** (owned ∧ ¬protected ∧ roster-not-live ∧ no pending mail; owned-evidence = registry sids/retired sids + archive-dir sid files + events sids, @4626-4688); refuses when the registry is absent-but-evidence-exists (F1) or any `fleet.json.corrupt.*` quarantine artifact exists (NEW-1); foreign sessions — above all the operator's own — are untouchable. Tier 3 (default-OFF, `--expire-tombstones-hours`) = registry tombstone expiry, deleting no files. `RegistryCorruptError` aborts the whole run; other tier failures are isolated. Run stamp `state/autoclean-last-run.json` + `autoclean_run`/`husk_removed`/`tombstone_expired` events.
 - **Scheduler bridge — RETIRED 2026-07-27, kept as record.** The verb's callers are now automatic supervisor lifecycle transitions and the interface's startup ritual (`skills/fleet/supervisor.md`, `skills/fleet/SKILL.md`); fleet installs no OS-scheduler state on any platform, and both backends' `autoclean_task_*` methods are deleted rather than stubbed. The task carried `StartWhenAvailable=False`, so a 9h14m power cut dropped the 08:22Z sweep with no catch-up at boot — an 18-hour hole in a 6-hourly guard. A timer sweeps when the clock says so; a beat sweeps when the fleet is alive. The F2/F3/F4 ownership reasoning below stands as the requirement any FUTURE scheduled task inherits. *What it was:* `fleet init --autoclean` installed Windows Scheduled Task `claude-fleet-autoclean` (schtasks, default 6-hourly) with the F2/F3/F4 guards: home embedded in the command, refuse worktree/mismatched-fleet.py homes (a third guard, refusing a home that contradicted the machine's `~/.claude/fleet-home` marker, went with the marker on 2026-07-22), fail-closed on a query error, and **ownership by full identity** — an existing task is "ours" only if it runs this resolved `fleet.py` **and** the `autoclean` subcommand **and** `--fleet-home <this home>`, matched on whole slash/case-normalized tokens, never a substring (`_fleet_task_is_ours`). Path-only ownership silently voided the F4 guard the moment a second fleet-owned scheduled task existed — `fleet init --supervisor-beat` being the near-term case — because `/Create /F` would have overwritten it. Guards run before init writes anything (N1). Platform adapter seam: `autoclean_task_install/query/remove` on `_WindowsPlatform`; `_PosixPlatform` raises `UnsupportedPlatformError`.
 
 ## 12. Supervisor protocol (§4 of the pivot spec — survives unchanged, now with verbs)

@@ -922,8 +922,10 @@ class TestTheSweepUnderAHeldClaim:
         """A worker that passes every `_archive_eligible` gate against an empty
         roster. If tier 1 runs, this record ends up with `archived_at` set; if
         tier 1 is refused, it does not. That is the behavioural difference the
-        source-scan test above could not see."""
+        source-scan test above could not see. The row is a landed lane: the
+        reap never archives an unlanded row for age alone."""
         rec = seed_worker(name, self.STALE_SID, status="idle")
+        rec["lane_state"] = "landed"
         rec["last_activity"] = _iso(NOW - timedelta(
             hours=fleet.ARCHIVE_TTL_HOURS_DEFAULT + 1))
         data = fleet.load_registry()
