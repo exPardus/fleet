@@ -1183,7 +1183,7 @@ def _quarantine_artifacts() -> list:
       * `_sweep_husks` (:14285) -- refuse on presence alone.
       * `_doctor_check_autoclean` (:15672) -- report a sweep blocked by it.
       * `_require_claim_holder`'s §9 arm (:19125) -- upgrades need complete records.
-      * `_acting_worker_identity` (:4577) -- only fresh absence proves no records.
+      * `_acting_worker_identity` (:4821) -- only fresh absence proves no records.
       * `_read_registry_readonly` (:5338) -- expose that distinction to views.
       * `_doctor_check_registry` (:15943) -- a renamed-away path is not readable.
       * `_identity_abstention_note` (:19003) -- name the incident-specific absence.
@@ -10053,16 +10053,24 @@ def _cmd_send_native(name: str, message: str,
     return 0
 
 
-def _mint_wake_nonce(claim: dict, now=None) -> str:
+def _mint_wake_nonce(claim: dict, now=None, replace: bool = False) -> str:
     """Mint a fresh pending-nonce credential a woken supervisor body presents
     to `sup-boot --nonce` to resume ITS OWN incarnation without a vendor fork.
     Always replace any outstanding pending value; preserve the replaced hash in
     the prior slot so a slower body presenting it is not locked out.
+    `replace=True` (a dispatch retry) overwrites the pending value WITHOUT
+    shifting it to the prior slot: the replaced attempt's nonce dies with it,
+    so only the attempt dispatch_bg committed can boot.
     """
     if now is None:
         now = datetime.now(timezone.utc)
     outstanding = claim.get("pending_nonce_hash")
-    if outstanding:
+    if outstanding and replace:
+        # Remember the dead attempt's hash so sup-boot refuses it by name
+        # (bounded: one entry per wedge retry).
+        claim["wake_superseded"] = (list(claim.get("wake_superseded") or [])
+                                    + [outstanding])[-4:]
+    elif outstanding:
         claim["prior_pending_hash"] = outstanding
     value = mint_nonce()
     claim["pending_nonce_hash"] = nonce_digest(value)
@@ -10175,9 +10183,26 @@ def _wake_supervisor_native(name: str, old_sid: str, cwd, mode, model,
 
     # One private task file and boot bundle per dispatch attempt: two starts of
     # one wake can never overwrite each other's bundle (and its printed NONCE).
+    # Each attempt carries its own wake nonce too: a retry re-mints and drops the
+    # replaced attempt's slot, so a replaced session that still boots is refused
+    # by nonce mismatch instead of keeping the claim by boot order.
+    attempts = {"n": 0}
+
     def prompt_body(token):
+        attempts["n"] += 1
+        nonce = wake_nonce
+        if attempts["n"] > 1:
+            with fleet_lock():
+                cur = read_incarnation()
+                if (cur is None or cur.get("incarnation_id") != incarnation_id
+                        or cur.get("state") == "released"):
+                    raise FleetCliError(
+                        f"{name}: claim changed during wake retry (incarnation "
+                        f"{incarnation_id}) -- refusing to dispatch")
+                nonce = _mint_wake_nonce(cur, replace=True)
+                write_incarnation(cur)
         return _render_supervisor_wake_task(
-            name, incarnation_id, wake_nonce, mail,
+            name, incarnation_id, nonce, mail,
             pending_handles=pending_handles, token=token)
     try:
         result = dispatch_bg(
@@ -10192,9 +10217,9 @@ def _wake_supervisor_native(name: str, old_sid: str, cwd, mode, model,
 
     new_sid = result["session_id"]
     short_id = result["short_id"]
-    # Drop the replaced attempts' task files; only the started session's stays.
+    # Drop the replaced attempts' task files and boot bundles; only the started session's stays.
     for stale in boot_attempt_files(name):
-        if stale.name.endswith(".md") and f".{result.get('task_token')}." not in stale.name:
+        if f".{result.get('task_token')}." not in stale.name:
             try:
                 stale.unlink()
             except OSError:
@@ -18590,7 +18615,7 @@ def _releaser_is_roster_live(claim, live_sids: set, registry=None) -> bool:
     Both boot and lifecycle gates use this pure predicate, with IO supplied by
     callers. _releaser_live_sids owns the tombstone and fork-steer age boundaries.
     The sid union handles forks whose claim still names their earlier session;
-    sites that already key on the union (`:4387, :4422, :4452, :4491, :4528, :4584, :4663, :5732, :12652, :12815, :13080, :13304, :13340, :13582, :13583, :13671, :13681, :13692, :13790, :14311, :14586, :14587, :14622, :14710, :17994, :20921, :20933, :21080, :24665, :24860, :24861, :24961, :25025, :25087, :26126, :26128, :26165, :26693, :29667`).
+    sites that already key on the union (`:4387, :4422, :4452, :4491, :4528, :4584, :4663, :5732, :12652, :12815, :13080, :13304, :13340, :13582, :13583, :13671, :13681, :13692, :14311, :14586, :14587, :14622, :14710, :17994, :20921, :20933, :24665, :24860, :24861, :24961, :25025, :25087, :26126, :26128, :26165, :26693`).
     No foreign sid enters a record's retired_sids: every writer appends the record's
     OWN prior sid alone: :10896, :11670, :16282, :27625. This makes union identity
     safe; the age boundary distinguishes respawn.
@@ -19079,8 +19104,16 @@ def cmd_sup_boot(args, which=shutil.which, run=subprocess.run) -> int:
                            and nonce_matches(getattr(args, "nonce", None),
                                              consumed.get("hash"))
                            and consumed.get("sid") != caller_sid)
+            superseded = (isinstance(claim, dict)
+                          and any(nonce_matches(getattr(args, "nonce", None), h)
+                                  for h in (claim.get("wake_superseded") or [])))
             if not epoch_ok:
                 verdict, reason = "freeze", f"epoch check failed: {epoch_reason}"
+            elif superseded:
+                verdict, reason = ("refuse",
+                                   "wake nonce belongs to a replaced dispatch attempt "
+                                   "-- a later attempt owns this wake; take NO fleet "
+                                   "actions and stop")
             elif wake_replay:
                 verdict, reason = ("refuse",
                                    f"wake nonce already consumed by session "

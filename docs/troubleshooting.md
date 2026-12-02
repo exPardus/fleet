@@ -175,5 +175,6 @@ Compare a failure with that list before you treat it as a regression.
 
 If two bodies start for one wake, the second `sup-boot` is refused ("wake nonce
 already consumed") and does not change the claim. Each start writes a private boot
-bundle, so the first body's printed nonce is not overwritten. Take no action in the
+bundle, so the first body's printed nonce is not overwritten. A replaced retry
+attempt is refused as well ("replaced dispatch attempt"). Take no action in the
 refused body and let it stop.

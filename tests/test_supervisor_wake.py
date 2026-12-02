@@ -461,3 +461,66 @@ class TestDuplicateWakeStart:
         assert prompts[0] != prompts[1]
         assert len(_task_files_left()) == 1       # replaced attempt's file dropped
 
+
+    def test_replaced_attempt_cannot_boot_by_arriving_first(self, wake_home, monkeypatch):
+        """A wedge retry re-mints the wake nonce and drops the replaced attempt's
+        slot: the replaced session presenting its old nonce is refused, so the
+        committed attempt (restamped sid) is the only one that can boot."""
+        state = {"n": 0}
+
+        def attach(*a, **k):
+            state["n"] += 1
+            return state["n"] > 1
+        monkeypatch.setattr(fleet, "_await_attach", attach)
+        monkeypatch.setattr(fleet, "_stop_native_session", lambda *a, **k: True)
+        monkeypatch.setattr(fleet, "_rm_native_session", lambda *a, **k: True)
+        nonces = []
+        real = fleet._render_supervisor_wake_task
+
+        def spy(name, inc, nonce, *a, **k):
+            nonces.append(nonce)
+            return real(name, inc, nonce, *a, **k)
+        monkeypatch.setattr(fleet, "_render_supervisor_wake_task", spy)
+        _seed_supervisor_worker(wake_home, sid=OLD_SID, status="idle")
+        fleet.append_outcome(NAME, {"ts": _iso(NOW), "session_id": OLD_SID, "kind": "result"})
+        _seed_claim()
+        live = (True, [_make_roster_entry(NEW_SID, status="idle", state="working")])
+        monkeypatch.setattr(fleet, "_fetch_agents_roster", _roster_sequence(
+            (True, []), (True, []), live, (True, []), live))
+        assert fleet.cmd_send(_send_args(), run=_fake_dispatch_run(),
+                              which=lambda _: "claude", sleep=lambda s: None) == 0
+        assert len(nonces) == 2 and nonces[0] != nonces[1]
+        before = fleet.read_incarnation()
+        assert self._boot("eeeeffff-0000-1111-2222-333344445555", nonces[0]) != 0
+        assert fleet.read_incarnation() == before    # claim untouched
+        assert self._boot(NEW_SID, nonces[1]) == 0
+        assert fleet.read_incarnation()["session_id"] == NEW_SID
+
+    def test_replaced_attempt_boot_bundle_is_deleted(self, wake_home, monkeypatch):
+        state = {"n": 0}
+
+        def attach(*a, **k):
+            state["n"] += 1
+            return state["n"] > 1
+        monkeypatch.setattr(fleet, "_await_attach", attach)
+        monkeypatch.setattr(fleet, "_stop_native_session", lambda *a, **k: True)
+        monkeypatch.setattr(fleet, "_rm_native_session", lambda *a, **k: True)
+        real = fleet._render_supervisor_wake_task
+        tokens = []
+
+        def spy(name, inc, nonce, msg, pending_handles=(), token=None):
+            tokens.append(token)
+            if len(tokens) == 1:  # replaced attempt's session wrote a bundle
+                fleet.tasks_dir().mkdir(parents=True, exist_ok=True)
+                fleet.boot_bundle_path(name, token).write_text("NONCE: x", encoding="utf-8")
+            return real(name, inc, nonce, msg, pending_handles=pending_handles, token=token)
+        monkeypatch.setattr(fleet, "_render_supervisor_wake_task", spy)
+        _seed_supervisor_worker(wake_home, sid=OLD_SID, status="idle")
+        fleet.append_outcome(NAME, {"ts": _iso(NOW), "session_id": OLD_SID, "kind": "result"})
+        _seed_claim()
+        live = (True, [_make_roster_entry(NEW_SID, status="idle", state="working")])
+        monkeypatch.setattr(fleet, "_fetch_agents_roster", _roster_sequence(
+            (True, []), (True, []), live, (True, []), live))
+        assert fleet.cmd_send(_send_args(), run=_fake_dispatch_run(),
+                              which=lambda _: "claude", sleep=lambda s: None) == 0
+        assert not fleet.boot_bundle_path(NAME, tokens[0]).exists()
