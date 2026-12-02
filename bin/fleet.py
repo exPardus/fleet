@@ -819,8 +819,10 @@ def tasks_dir() -> Path:
     return state_dir() / "tasks"
 
 
-def task_file_path(name: str) -> Path:
-    return tasks_dir() / f"{name_fs_stem(name)}.md"
+def task_file_path(name: str, token=None) -> Path:
+    """A `token` names one dispatch attempt's private copy (supervisor wakes)."""
+    suffix = f".{token}" if token else ""
+    return tasks_dir() / f"{name_fs_stem(name)}{suffix}.md"
 
 
 def briefs_dir() -> Path:
@@ -835,11 +837,24 @@ def brief_file_path(name: str) -> Path:
     return briefs_dir() / f"{name_fs_stem(name)}.md"
 
 
-def boot_bundle_path(name: str) -> Path:
+def boot_bundle_path(name: str, token=None) -> Path:
     """Path shared by boot-output writers and cleanup/archive readers.
-    The bundle temporarily contains the minted nonce plaintext.
+    The bundle temporarily contains the minted nonce plaintext. A `token`
+    (one per wake dispatch attempt) keeps two starts from overwriting each
+    other's bundle, which would lose the winner's printed NONCE.
     """
-    return tasks_dir() / f"{name_fs_stem(name)}.boot-bundle.txt"
+    suffix = f".{token}" if token else ""
+    return tasks_dir() / f"{name_fs_stem(name)}{suffix}.boot-bundle.txt"
+
+
+def boot_attempt_files(name: str) -> list:
+    """Per-attempt task files and boot bundles left for `name` (tokened names)."""
+    stem = name_fs_stem(name)  # stems carry no glob metacharacters
+    try:
+        return (list(tasks_dir().glob(f"{stem}.*.boot-bundle.txt"))
+                + list(tasks_dir().glob(f"{stem}.*.md")))
+    except OSError:
+        return []
 
 
 def journal_file_path(name: str) -> Path:
@@ -10056,7 +10071,7 @@ def _mint_wake_nonce(claim: dict, now=None) -> str:
 
 
 def _render_supervisor_wake_task(name: str, incarnation_id: str, wake_nonce: str,
-                                 message: str, pending_handles=()) -> str:
+                                 message: str, pending_handles=(), token=None) -> str:
     """Render the wake bootstrap for an idle supervisor body's fresh turn.
     No new generation is minted: sup-boot's `resume` verdict restamps THIS
     incarnation onto the new sid once the presented nonce matches the pending
@@ -10066,7 +10081,7 @@ def _render_supervisor_wake_task(name: str, incarnation_id: str, wake_nonce: str
     fleet_py = (INSTALL_ROOT / "bin" / "fleet.py").as_posix()
     py = Path(sys.executable).as_posix()
     home = FLEET_HOME.as_posix()
-    bundle = boot_bundle_path(name).as_posix()
+    bundle = boot_bundle_path(name, token).as_posix()
     mail_block = f"<MANAGER MESSAGE>\n{message.strip()}\n</MANAGER MESSAGE>\n\n" if message.strip() else ""
     aborts = "".join(
         f'   "{py}" "{fleet_py}" --fleet-home "{home}" sup-handoff-abort {h} --nonce {wake_nonce}\n'
@@ -10158,8 +10173,12 @@ def _wake_supervisor_native(name: str, old_sid: str, cwd, mode, model,
             f"{incarnation_id}) -- refusing to dispatch a wake that "
             f"cannot resume it; another body may already hold the claim")
 
-    prompt_body = _render_supervisor_wake_task(name, incarnation_id, wake_nonce, mail,
-                                               pending_handles=pending_handles)
+    # One private task file and boot bundle per dispatch attempt: two starts of
+    # one wake can never overwrite each other's bundle (and its printed NONCE).
+    def prompt_body(token):
+        return _render_supervisor_wake_task(
+            name, incarnation_id, wake_nonce, mail,
+            pending_handles=pending_handles, token=token)
     try:
         result = dispatch_bg(
             name, cwd, prompt_body, mode, model=model,
@@ -10173,6 +10192,13 @@ def _wake_supervisor_native(name: str, old_sid: str, cwd, mode, model,
 
     new_sid = result["session_id"]
     short_id = result["short_id"]
+    # Drop the replaced attempts' task files; only the started session's stays.
+    for stale in boot_attempt_files(name):
+        if stale.name.endswith(".md") and f".{result.get('task_token')}." not in stale.name:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
 
     # Restamp only a record still carrying old_sid, same discipline as the
     # ordinary fork-steer commit below.
@@ -13623,7 +13649,7 @@ def _remove_worker_files(name, sid, retired_sids=(), *,
         brief_file_path(name),
         # Remove abandoned boot bundles, which retain the minted nonce plaintext.
         boot_bundle_path(name),
-    ]
+    ] + boot_attempt_files(name)
     if sid is not None and not preserve_mailbox:
         # Sweep sid-keyed mailbox, ceiling and outcome state with the other artifacts.
         candidates += [mailbox_dir() / f"{sid}.md", ceiling_file_path(sid),
@@ -14275,7 +14301,7 @@ def _archive_file_pairs(name: str, sid: str, retired: list) -> list:
         (brief_file_path(name), "brief.md"),
         # Move abandoned boot bundles so nonce plaintext is not stranded at its old path.
         (boot_bundle_path(name), "boot-bundle.txt"),
-    ]
+    ] + [(p, p.name[len(name_fs_stem(name)) + 1:]) for p in boot_attempt_files(name)]
     if sid:
         pairs.append((outcome_path(sid), outcome_path(sid).name))
         pairs.append((mailbox_dir() / f"{sid}.md", f"{sid}.md"))
@@ -17082,35 +17108,50 @@ def dispatch_bg(name, cwd, prompt_body, mode, model=None, category=None,
         # Create journals_dir before --add-dir: nonexistent directories grant nothing
         # and a headless worker cannot answer the resulting write-permission prompt.
         journals_dir().mkdir(parents=True, exist_ok=True)
-        task_path = task_file_path(name)
-        task_path.write_text(prompt_body, encoding="utf-8")
     except OSError as exc:
         raise NativeDispatchError(f"task-file write failed: {exc}") from exc
     # Supervisor names already contain pipes; use them bare to preserve name parsing.
     rendered = (name if _is_supervisor_shaped(name)
                 else render_native_name(category, name, hint))
-    # All argv prompt variants go through one helper. In particular, a
-    # --resume fork must carry the changed steer in this turn, not only in the
-    # task file that the resumed transcript may already have read.
-    tiny_prompt = _dispatch_argv_prompt(
-        task_path, prompt_body, resume_sid,
-        inline_kind=inline_kind, inline_body=inline_body)
-    argv = [exe, "--bg"]
-    if resume_sid:
-        argv += ["--resume", resume_sid]
     # Own-file grants only: no worker may write another's task file.
     grants = ",".join(_worker_path_grants(name))
-    argv += ["-n", rendered, "--allowedTools", grants,
-             "--settings", settings_arg]
-    for extra_dir in extra_add_dirs:
-        argv += ["--add-dir", Path(extra_dir).as_posix()]
-    # Forward persisted setting sources to the native dispatch.
-    if setting_sources:
-        argv += ["--setting-sources", setting_sources]
-    argv += mode_flags(mode)
-    if model:
-        argv += ["--model", dispatch_model]
-    argv.append(tiny_prompt)
+
+    attempt = {"token": None}
+
+    def _prepare_attempt():
+        """Write this attempt's task file and build its argv. A callable
+        `prompt_body` (wake) gets a fresh token per attempt, so a wedge retry
+        and the session it replaced never share a task file or boot bundle."""
+        token = secrets.token_hex(4) if callable(prompt_body) else None
+        body = prompt_body(token) if token else prompt_body
+        task_path = task_file_path(name, token)
+        attempt["token"] = token
+        try:
+            task_path.write_text(body, encoding="utf-8")
+        except OSError as exc:
+            raise NativeDispatchError(f"task-file write failed: {exc}") from exc
+        # All argv prompt variants go through one helper. In particular, a
+        # --resume fork must carry the changed steer in this turn, not only in the
+        # task file that the resumed transcript may already have read.
+        tiny_prompt = _dispatch_argv_prompt(
+            task_path, body, resume_sid,
+            inline_kind=inline_kind, inline_body=inline_body)
+        argv = [exe, "--bg"]
+        if resume_sid:
+            argv += ["--resume", resume_sid]
+        argv += ["-n", rendered, "--allowedTools", grants,
+                 "--settings", settings_arg]
+        for extra_dir in extra_add_dirs:
+            argv += ["--add-dir", Path(extra_dir).as_posix()]
+        # Forward persisted setting sources to the native dispatch.
+        if setting_sources:
+            argv += ["--setting-sources", setting_sources]
+        argv += mode_flags(mode)
+        if model:
+            argv += ["--model", dispatch_model]
+        argv.append(tiny_prompt)
+        return argv
+
     def _dispatch_once():
         """Dispatch and join using a fresh per-attempt roster snapshot.
         Exclude foreign sessions minted during an earlier attempt's attach window;
@@ -17122,6 +17163,7 @@ def dispatch_bg(name, cwd, prompt_body, mode, model=None, category=None,
         pre_sids = ({e.get("sessionId") for e in pre_entries
                      if isinstance(e, dict) and isinstance(e.get("sessionId"), str)}
                     if pre_ok else frozenset())
+        argv = _prepare_attempt()
         try:
             proc = run(argv, cwd=str(cwd), env=_worker_env(name),
                        capture_output=True, text=True, encoding="utf-8",
@@ -17201,7 +17243,8 @@ def dispatch_bg(name, cwd, prompt_body, mode, model=None, category=None,
     # cleanup before retrying exactly once; a second wedge raises loudly.
     sid, short_id = _dispatch_once()
     if _await_attach(name, sid, roster_fetch, sleep, clock):
-        return {"session_id": sid, "short_id": short_id, "rendered_name": rendered}
+        return {"session_id": sid, "short_id": short_id, "rendered_name": rendered,
+                "task_token": attempt["token"]}
     _append_event_quiet("dispatch_wedged", name, session_id=sid, short_id=short_id)
     print(f"fleet: {name}: session {short_id} joined the roster but never "
           f"attached within {NATIVE_ATTACH_VERIFY_SECONDS:.0f}s -- stopping "
@@ -17218,7 +17261,8 @@ def dispatch_bg(name, cwd, prompt_body, mode, model=None, category=None,
 
     sid2, short_id2 = _dispatch_once()
     if _await_attach(name, sid2, roster_fetch, sleep, clock):
-        return {"session_id": sid2, "short_id": short_id2, "rendered_name": rendered}
+        return {"session_id": sid2, "short_id": short_id2, "rendered_name": rendered,
+                "task_token": attempt["token"]}
     _append_event_quiet("dispatch_wedged", name, session_id=sid2, short_id=short_id2)
     _stopped2, _removed2, _retry_safe2, detail2 = _cleanup_wedged(sid2, short_id2)
     raise NativeDispatchError(
@@ -19027,8 +19071,21 @@ def cmd_sup_boot(args, which=shutil.which, run=subprocess.run) -> int:
             # The boot decision needs both caller identity and proven generation continuity.
             presented = None if claim is None else _nonce_presentation(
                 claim, getattr(args, "nonce", None))
+            # A wake nonce is single-use: once a body consumed it, a second start
+            # presenting the same value (a duplicate wake) is refused without
+            # touching the claim, so the winner's generation stays intact.
+            consumed = claim.get("wake_consumed") if isinstance(claim, dict) else None
+            wake_replay = (presented is not None and isinstance(consumed, dict)
+                           and nonce_matches(getattr(args, "nonce", None),
+                                             consumed.get("hash"))
+                           and consumed.get("sid") != caller_sid)
             if not epoch_ok:
                 verdict, reason = "freeze", f"epoch check failed: {epoch_reason}"
+            elif wake_replay:
+                verdict, reason = ("refuse",
+                                   f"wake nonce already consumed by session "
+                                   f"{consumed.get('sid')} -- this is a duplicate start "
+                                   f"of one wake; take NO fleet actions and stop")
             else:
                 verdict, reason = supervisor_claim_decision(
                     claim, live_sids, latest, caller_sid=caller_sid,
@@ -19058,6 +19115,8 @@ def cmd_sup_boot(args, which=shutil.which, run=subprocess.run) -> int:
             elif verdict == "resume":
                 # Proven resume restamps and refreshes the same claim, without seizure or new incarnation.
                 if presented == "pending":
+                    claim["wake_consumed"] = {"hash": claim["pending_nonce_hash"],
+                                              "sid": caller_sid}
                     _acknowledge_pending(claim)
                 # Resume is an explicit wake; clear any intentional park.
                 _clear_supervisor_park(claim)
@@ -31899,6 +31958,9 @@ def _worker_path_grants(name: str) -> list:
     if _is_supervisor_shaped(name):
         rules += [f"Read({_claude_rule_path(d)}/**)"
                   for d in (tasks_dir(), journals_dir())]
+        # Per-wake-attempt boot bundles carry a token between stem and suffix.
+        wake_bundle = tasks_dir() / f"{name_fs_stem(name)}.*.boot-bundle.txt"
+        rules += [f"{tool}({_claude_rule_path(wake_bundle)})" for tool in ("Read", "Edit")]
     return rules
 
 

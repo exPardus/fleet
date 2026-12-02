@@ -110,6 +110,17 @@ def _fake_dispatch_run(new_sid=NEW_SID, calls=None):
     return run
 
 
+def _wake_task():
+    """The started wake session's private task file (one per dispatch attempt)."""
+    files = [p for p in fleet.boot_attempt_files(NAME) if p.name.endswith(".md")]
+    assert len(files) == 1, files
+    return files[0].read_text(encoding="utf-8")
+
+
+def _task_files_left():
+    return [p for p in fleet.boot_attempt_files(NAME) if p.name.endswith(".md")]
+
+
 def _send_args(message="wake up"):
     return SimpleNamespace(name=NAME, message=message)
 
@@ -148,7 +159,7 @@ class TestIdleSupervisorWake:
         assert len(calls) == 1, calls
         assert "--resume" not in calls[0]
 
-        task = fleet.task_file_path(NAME).read_text(encoding="utf-8")
+        task = _wake_task()
         assert "sup-boot" in task and "--nonce" in task
         assert "wake up, please" in task
 
@@ -185,7 +196,7 @@ class TestIdleSupervisorWake:
                             which=lambda _: "claude", sleep=lambda s: None)
         assert rc == 0
 
-        task = fleet.task_file_path(NAME).read_text(encoding="utf-8")
+        task = _wake_task()
         wake_nonce = re.search(r"--nonce (\S+)", task).group(1)
 
         def boot_roster_run(argv, **kw):
@@ -220,7 +231,7 @@ class TestIdleSupervisorWake:
         assert fleet.cmd_send(
             _send_args(), run=_fake_dispatch_run(), which=lambda _: "claude",
             sleep=lambda s: None) == 0
-        task = fleet.task_file_path(NAME).read_text(encoding="utf-8")
+        task = _wake_task()
         assert "sup-status --json" in task
         assert "sup-handoff-abort --successor-sid pending-sid --nonce " in task
         assert "<inc>" not in task and "<CURRENT-NONCE>" not in task
@@ -339,7 +350,7 @@ class TestWakeAfterSeize:
                             which=lambda _: "claude", sleep=lambda s: None)
         assert rc == 0
 
-        task = fleet.task_file_path(NAME).read_text(encoding="utf-8")
+        task = _wake_task()
         assert self.SEIZED in task                  # the claim's incarnation, not the row's
         assert "incarnation inc-wtest," not in task
 
@@ -374,3 +385,79 @@ class TestWakeAfterSeize:
                            which=lambda _: "claude", sleep=lambda s: None)
         rec = fleet.load_registry()["workers"][NAME]
         assert rec["status"] == "idle"
+
+
+class TestDuplicateWakeStart:
+    """One wake must not let two starts clobber each other's boot bundle."""
+
+    def _wake(self, wake_home, monkeypatch, calls=None):
+        _seed_supervisor_worker(wake_home, sid=OLD_SID, status="idle")
+        fleet.append_outcome(NAME, {"ts": _iso(NOW), "session_id": OLD_SID, "kind": "result"})
+        _seed_claim()
+        monkeypatch.setattr(fleet, "_fetch_agents_roster", _roster_sequence(
+            (True, []), (True, []),
+            (True, [_make_roster_entry(NEW_SID, status="idle", state="working")]),
+        ))
+        assert fleet.cmd_send(_send_args(), run=_fake_dispatch_run(calls=calls),
+                              which=lambda _: "claude", sleep=lambda s: None) == 0
+        task = _wake_task()
+        return re.search(r"--nonce (\S+)", task).group(1), task
+
+    def _boot(self, sid, nonce):
+        def roster_run(argv, **kw):
+            entries = [_make_roster_entry(NEW_SID, status="idle", state="working")]
+            return SimpleNamespace(returncode=0, stdout=json.dumps(entries), stderr="")
+        return fleet.cmd_sup_boot(
+            SimpleNamespace(sid=sid, handoff_inc=None, nonce=nonce),
+            which=lambda _: "C:/fake/claude.cmd", run=roster_run)
+
+    def test_second_boot_with_consumed_wake_nonce_is_refused(self, wake_home, monkeypatch):
+        nonce, _ = self._wake(wake_home, monkeypatch)
+        assert self._boot(NEW_SID, nonce) == 0
+        before = fleet.read_incarnation()
+        # Winner gone from the roster is the worst case: still no second resume.
+        other = "eeeeffff-0000-1111-2222-333344445555"
+        rc = self._boot(other, nonce)
+        assert rc != 0
+        after = fleet.read_incarnation()
+        assert after == before                      # winner's generation untouched
+        assert after["session_id"] == NEW_SID
+
+    def test_same_body_may_rerun_its_own_boot(self, wake_home, monkeypatch):
+        nonce, _ = self._wake(wake_home, monkeypatch)
+        assert self._boot(NEW_SID, nonce) == 0
+        assert self._boot(NEW_SID, nonce) == 0
+
+    def test_each_dispatch_attempt_gets_its_own_bundle_path(self, wake_home):
+        t1 = fleet._render_supervisor_wake_task(NAME, INC, "n1", "", token="aa11")
+        t2 = fleet._render_supervisor_wake_task(NAME, INC, "n1", "", token="bb22")
+        b1 = fleet.boot_bundle_path(NAME, "aa11").as_posix()
+        b2 = fleet.boot_bundle_path(NAME, "bb22").as_posix()
+        assert b1 != b2 and b1 in t1 and b2 in t2 and b2 not in t1
+        assert fleet.boot_bundle_path(NAME).as_posix() not in (t1 + t2)
+
+    def test_wedge_retry_attempts_use_distinct_task_files(self, wake_home, monkeypatch):
+        """The retried dispatch carries a fresh token: the replaced session and
+        the retry never read one task file nor write one bundle."""
+        state = {"n": 0}
+
+        def attach(*a, **k):
+            state["n"] += 1
+            return state["n"] > 1       # first attempt wedges, retry attaches
+        monkeypatch.setattr(fleet, "_await_attach", attach)
+        monkeypatch.setattr(fleet, "_stop_native_session", lambda *a, **k: True)
+        monkeypatch.setattr(fleet, "_rm_native_session", lambda *a, **k: True)
+        _seed_supervisor_worker(wake_home, sid=OLD_SID, status="idle")
+        fleet.append_outcome(NAME, {"ts": _iso(NOW), "session_id": OLD_SID, "kind": "result"})
+        _seed_claim()
+        live = (True, [_make_roster_entry(NEW_SID, status="idle", state="working")])
+        monkeypatch.setattr(fleet, "_fetch_agents_roster", _roster_sequence(
+            (True, []), (True, []), live, (True, []), live))
+        calls = []
+        assert fleet.cmd_send(_send_args(), run=_fake_dispatch_run(calls=calls),
+                              which=lambda _: "claude", sleep=lambda s: None) == 0
+        assert len(calls) == 2
+        prompts = [c[-1] for c in calls]
+        assert prompts[0] != prompts[1]
+        assert len(_task_files_left()) == 1       # replaced attempt's file dropped
+

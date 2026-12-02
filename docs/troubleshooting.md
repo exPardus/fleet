@@ -172,3 +172,8 @@ Run the suite from a clean `git clone --no-local`, not from a home with live
 workers. Some tests assume a host layout. The getting-started page lists the known
 host-dependent failures under [Running the tests](getting-started.md#running-the-tests).
 Compare a failure with that list before you treat it as a regression.
+
+If two bodies start for one wake, the second `sup-boot` is refused ("wake nonce
+already consumed") and does not change the claim. Each start writes a private boot
+bundle, so the first body's printed nonce is not overwritten. Take no action in the
+refused body and let it stop.

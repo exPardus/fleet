@@ -313,7 +313,9 @@ class TestSupervisorShapedLifecycleChoreography:
         assert row["session_id"] == NEW_SID
         assert row["retired_sids"] == [SID]
         assert fleet.read_incarnation()["incarnation_id"] == claim["incarnation_id"]
-        assert calls and "SAME incarnation" in calls[0][0][2]
+        body = calls[0][0][2]
+        body = body("tok1") if callable(body) else body   # wake renders per attempt
+        assert calls and "SAME incarnation" in body
 
     def test_interrupted_respawn_rejects_task_override_on_same_incarnation_wake(
             self, native_home, monkeypatch):
