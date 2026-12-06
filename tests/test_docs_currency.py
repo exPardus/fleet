@@ -45,8 +45,8 @@ HISTORICAL_METADATA_EXEMPTIONS = {
     # Host-path and operator-detail scrub of bin/ (no behaviour change) merged
     # without a trailer; every lane inherits it.
     "53c15f49db5d56d01db982cdc4b417c9d3bfb156",
-    # Exclusive-lock holder naming (internal fix, no described surface) merged
-    # without a trailer.
+    # Exclusive-lock holder naming: SPEC.md already described the behaviour and
+    # the code was brought in line, so no doc changed; merged without a trailer.
     "62df0308de68753b07f013c45a51e9651c4cee7c",
 }
 
