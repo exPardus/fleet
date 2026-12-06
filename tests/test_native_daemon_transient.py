@@ -215,6 +215,19 @@ class TestRmNativeSessionStatus:
         assert (ok, outcome) == (False, "failed")
         assert [c[2] for c in calls] == ["aaaa1111", SID]
 
+    def test_unknown_failure_reports_the_cli_own_message(self):
+        # The husk deferral line must say why rm failed, not "unknown".
+        shape = types.SimpleNamespace(returncode=3, stdout="",
+                                      stderr="\nsession busy: job dir locked\nmore")
+        detail = []
+        ok, outcome = fleet._rm_native_session_status(
+            SID, run=lambda *a, **k: shape, which=lambda _: "claude", detail=detail)
+        assert (ok, outcome) == (False, "failed")
+        note = fleet._rm_outcome_note(outcome, detail)
+        assert "exit 3" in note and "session busy: job dir locked" in note
+        assert "unknown rm failure" not in note
+        assert fleet._rm_outcome_note("failed") == "unknown rm failure"
+
     def test_claude_missing_is_not_a_crash(self):
         def which(_):
             return None

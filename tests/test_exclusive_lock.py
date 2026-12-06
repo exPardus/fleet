@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import child_env
 import fleet
 import fleet_exclusive as ex
 
@@ -220,11 +221,11 @@ def test_a_command_is_required(lock):
         fleet.cmd_exclusive(fleet.build_parser().parse_args(["exclusive"]))
 
 
-def test_the_command_exit_status_passes_through(lock):
+def test_the_command_exit_status_passes_through(lock, tmp_path):
     rc = subprocess.run(
         [sys.executable, str(ROOT / "bin" / "fleet.py"), "exclusive", "--",
          sys.executable, "-c", "raise SystemExit(7)"],
-        env=dict(os.environ, FLEET_EXCLUSIVE_LOCK=str(lock))).returncode
+        env=child_env(tmp_path, FLEET_EXCLUSIVE_LOCK=str(lock))).returncode
     assert rc == 7 and not lock.exists()
 
 

@@ -64,7 +64,7 @@ def test_send_to_an_archived_lane_names_the_spawn_command(home):
     assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
     assert argv[argv.index("--category") + 1] == "w"
     assert argv[argv.index("--task") + 1] == "@" + (dest / "brief.md").as_posix()
-    assert argv[-2:] == ["--nonce", "<NONCE>"]
+    assert "--nonce" not in argv  # never print an identity placeholder
     # The printed command parses as a real spawn invocation.
     parsed = fleet.build_parser().parse_args(argv[1:])
     assert parsed.command == "spawn" and parsed.name == "w583-2"
@@ -131,7 +131,9 @@ def test_mcx_rows_and_respawn_settings_are_carried(home):
 
 def test_windows_quoting_uses_the_cmd_rules(home, monkeypatch):
     fleet.save_registry({"workers": {}})
-    monkeypatch.setattr(fleet.PLATFORM, "is_windows", True, raising=False)
+    # The adapter owns the quoting rule; borrow the Windows adapter's.
+    monkeypatch.setattr(fleet.PLATFORM, "quote_command",
+                        fleet._WindowsPlatform().quote_command)
     with pytest.raises(fleet.FleetCliError) as exc:
         fleet.refuse_if_archived("w9", _archived(cwd="C:/work/lane a"), "send")
     command = _command(str(exc.value))

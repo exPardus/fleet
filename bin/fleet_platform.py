@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,14 @@ class _WindowsPlatform:
     is_windows = True
     is_linux = False
     is_darwin = False
+
+    def quote_command(self, argv, literal=()) -> str:
+        """Render argv as one command line; arguments in literal stay bare."""
+        return subprocess.list2cmdline(argv)
+
+    def dir_is_owner_private(self, info) -> bool:
+        """Windows has no uid or mode bits to check, so the directory passes."""
+        return True
 
     def require_pi_lanes(self) -> None:
         raise UnsupportedPlatformError(
@@ -159,6 +168,14 @@ class _PosixPlatform:
     is_windows = False
     is_linux = sys.platform.startswith("linux")
     is_darwin = sys.platform == "darwin"
+
+    def quote_command(self, argv, literal=()) -> str:
+        """Render argv as one command line; arguments in literal stay bare."""
+        return " ".join(arg if arg in literal else shlex.quote(arg) for arg in argv)
+
+    def dir_is_owner_private(self, info) -> bool:
+        """Return whether a directory stat is owned by this user with mode 0700."""
+        return info.st_uid == os.getuid() and (info.st_mode & 0o777) == 0o700
 
     def require_pi_lanes(self) -> None:
         return None

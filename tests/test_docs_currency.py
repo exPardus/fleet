@@ -42,6 +42,12 @@ HISTORICAL_METADATA_EXEMPTIONS = {
     # Divergence-detector internals (PR #90): the lane recorded Docs: n/a in its
     # result but not as a commit trailer; merged, so every lane inherits it.
     "71b26ab38a869b5bab31f98aef17054348f9b070",
+    # Host-path and operator-detail scrub of bin/ (no behaviour change) merged
+    # without a trailer; every lane inherits it.
+    "53c15f49db5d56d01db982cdc4b417c9d3bfb156",
+    # Exclusive-lock holder naming (internal fix, no described surface) merged
+    # without a trailer.
+    "62df0308de68753b07f013c45a51e9651c4cee7c",
 }
 
 

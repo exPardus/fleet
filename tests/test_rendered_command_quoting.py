@@ -610,6 +610,7 @@ def _spaced_roots(tmp_path, monkeypatch):
         Path(sys.executable).as_posix(),
         (install / "bin" / "fleet.py").as_posix(),
         (install / "bin" / "fleet_statusline.py").as_posix(),
+        (install / "bin" / "fleet_statusline.sh").as_posix(),
         home.as_posix(),
     }
     assert all(" " in s for s in sentinels), sentinels
@@ -682,7 +683,10 @@ class TestEveryCensusedRenderSurvivesShlex:
 
         # The driver must prove it reached its own site: a driver repointed at
         # another render, or one whose fixture never took, passes vacuously.
-        interpreters = {s for s in sentinels if s.endswith("python.exe")}
+        # The statusline command runs `sh <script>`, so it carries the spaced
+        # script path instead of the interpreter.
+        interpreters = {s for s in sentinels
+                        if s.endswith(("python.exe", "fleet_statusline.sh"))}
         command_lines = [ln for ln in rendered.splitlines()
                          if any(i in ln for i in interpreters)]
         assert command_lines, (
@@ -738,7 +742,7 @@ class TestTheTemplateSurfaceQuotesToo:
 
     def test_the_template_is_valid_and_has_hook_commands_at_all(self):
         payload = json.loads(TEMPLATE.read_text(encoding="utf-8"))
-        assert len(_template_hook_commands(payload)) == 5
+        assert len(_template_hook_commands(payload)) == 6
 
     def test_every_placeholder_in_every_hook_command_is_quoted(self):
         payload = json.loads(TEMPLATE.read_text(encoding="utf-8"))
@@ -762,7 +766,7 @@ class TestTheTemplateSurfaceQuotesToo:
             python_exe=python_exe, fleet_home=home, fleet_install=install)
         payload = json.loads(rendered)
         commands = _template_hook_commands(payload)
-        assert len(commands) == 5
+        assert len(commands) == 6
         expect = {python_exe.resolve().as_posix(), home.resolve().as_posix()}
         # `install` carries the hazard for the `argv[1]` assertion below but is
         # NOT in `expect`, so it was outside the "does the fixture actually

@@ -531,6 +531,11 @@ class TestTheHookExemptionIsStructural:
     HOME_READS = ("Path.home()", "expanduser", "USERPROFILE", "HOMEDRIVE",
                   '"HOME"', "'HOME'")
 
+    # A hook may name the home as a PATH VALUE to compare against, provided it
+    # never opens anything under it. `pretooluse_search_guard.py` refuses a
+    # search rooted at the home or above it; it reads no `~/.claude` state.
+    PATH_VALUE_ONLY = {"pretooluse_search_guard.py": ("expanduser",)}
+
     def test_the_hook_scripts_exist(self):
         scripts = sorted(p.name for p in HOOKS.glob("*.py"))
         assert scripts, "no hook scripts found -- this pin went vacuous"
@@ -538,12 +543,14 @@ class TestTheHookExemptionIsStructural:
     @pytest.mark.parametrize("script", sorted(p.name for p in HOOKS.glob("*.py")))
     def test_no_hook_resolves_a_home_from_the_user_profile(self, script):
         src = (HOOKS / script).read_text(encoding="utf-8")
-        found = [tok for tok in self.HOME_READS if tok in src]
+        allowed = self.PATH_VALUE_ONLY.get(script, ())
+        found = [tok for tok in self.HOME_READS if tok in src and tok not in allowed]
         assert not found, (
             f"bin/hooks/{script} now reads {found} -- so the hook-drive "
             f"population is no longer exempt from the subprocess home seam. "
             f"Route those drives through `conftest.child_env` and move them "
-            f"out of the exemption in docs/lanes/w60-homeseam.md §6.")
+            f"out of the exemption (or list the script in PATH_VALUE_ONLY if it only"
+            f"compares the home as a path value).")
 
     def test_no_hook_imports_fleet(self):
         for path in sorted(HOOKS.glob("*.py")):
