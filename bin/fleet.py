@@ -14442,7 +14442,7 @@ def _rm_native_session_status(sid: str, run=subprocess.run, which=shutil.which,
     with full sid only for an unclassified failure, not gone/daemon-transient.
     Never raise: archival callers report removal failures and continue.
     When detail is a list, an unclassified failure appends the CLI's own
-    last output line, so the caller can say why rm failed."""
+    first non-empty output line (stderr first), so the caller can say why rm failed."""
     try:
         exe = resolve_claude_executable(which)
     except ClaudeNotFoundError:

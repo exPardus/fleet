@@ -1557,3 +1557,14 @@ def test_the_real_machine_plane_chain_file_is_untouched_by_this_file():
         f"~/.claude/fleet-statusline-chain.json changed during this module: "
         f"{'absent' if _REAL_CHAIN_AT_IMPORT is None else 'present'} "
         f"-> {'absent' if now is None else 'present'}")
+
+
+class TestMainDoesNotLeakItsMemo:
+    def test_main_restores_the_unwrapped_registry_and_lookup(
+            self, home, at, run_main):
+        """`main()` memoizes registry reads for one call; an embedding process
+        (the rest of the suite) must get the real functions back."""
+        at(home("only", worker("sid-x")))
+        before = (fleet.read_registry_at, fleet.lookup_home_for_sid)
+        run_main(BLOB_LATER_RENDER)
+        assert (fleet.read_registry_at, fleet.lookup_home_for_sid) == before

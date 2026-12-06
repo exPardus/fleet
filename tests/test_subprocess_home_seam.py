@@ -549,7 +549,7 @@ class TestTheHookExemptionIsStructural:
             f"bin/hooks/{script} now reads {found} -- so the hook-drive "
             f"population is no longer exempt from the subprocess home seam. "
             f"Route those drives through `conftest.child_env` and move them "
-            f"out of the exemption (or list the script in PATH_VALUE_ONLY if it only"
+            f"out of the exemption (or list the script in PATH_VALUE_ONLY if it only "
             f"compares the home as a path value).")
 
     def test_no_hook_imports_fleet(self):

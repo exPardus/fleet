@@ -3,6 +3,7 @@
 import json
 import os
 import shlex
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -175,7 +176,7 @@ class _PosixPlatform:
 
     def dir_is_owner_private(self, info) -> bool:
         """Return whether a directory stat is owned by this user with mode 0700."""
-        return info.st_uid == os.getuid() and (info.st_mode & 0o777) == 0o700
+        return info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
 
     def require_pi_lanes(self) -> None:
         return None

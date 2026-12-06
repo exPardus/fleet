@@ -1220,6 +1220,7 @@ def main() -> int:
     Kept for `fleet statusline --live` style diagnosis and for the tests that
     pin the render path; the INSTALLED statusline is `fleet_statusline.sh`,
     which only prints what `cache_outputs` rendered (terminal-surface §4.3)."""
+    saved_reads = (fleet.read_registry_at, fleet.lookup_home_for_sid)
     try:
         memoize_registry_reads()
         # Claude Code passes a session JSON blob on stdin. Read it in full so
@@ -1265,6 +1266,10 @@ def main() -> int:
             print(row)
     except BaseException:  # noqa: BLE001 -- a statusline never surfaces a traceback
         return 0
+    finally:
+        # The memo is for this call only: an embedding process (the tests, a
+        # diagnosis shell) must not keep the caching wrappers in `fleet`.
+        fleet.read_registry_at, fleet.lookup_home_for_sid = saved_reads
     return 0
 
 
