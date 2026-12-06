@@ -591,6 +591,9 @@ RATIFIED_BUT_UNBUILT = ()
 # (messaging §13) and carried by `fleet.VERB_EFFECT_SUBCOMMANDS`, so the verb
 # stays out of the flat tuples and is listed here only as unclassified by the
 # ratified table.
+# `exclusive` serialises one box-wide heavy command behind a machine lock and
+# runs the command it is given; it writes nothing in a fleet home. Its tier is
+# operator-owned and waits here under the fail-safe `destructive` default.
 UNCLASSIFIED_BY_THE_RATIFIED_TABLE = ("sup-notify", "wave-close", "land", "brief",
                                      "lane-done", "stream-recover",
                                      "sup-reconcile", "codex-respond",
@@ -599,7 +602,7 @@ UNCLASSIFIED_BY_THE_RATIFIED_TABLE = ("sup-notify", "wave-close", "land", "brief
                                      "codex-settle-preaccept",
                                      "codex-settle-rejected",
                                      "codex-recover-failed-client", "mailman",
-                                     "spec", "msg")
+                                     "spec", "msg", "exclusive")
 
 
 def _classified_verbs():

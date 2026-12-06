@@ -99,8 +99,11 @@ def too_broad(path, cwd=None, home=None):
     """True for `/`, the home directory, or any ancestor of it."""
     home = home or _home()
     resolved = _expand(path, cwd, home)
-    return (resolved == os.sep or resolved == home
-            or home.startswith(resolved.rstrip(os.sep) + os.sep))
+    # A filesystem root is its own parent; this holds on every OS.
+    is_root = os.path.dirname(resolved) == resolved
+    return (is_root or resolved == home
+            or home.startswith(resolved.rstrip("/\\") + "/")
+            or home.startswith(resolved.rstrip("/\\") + "\\"))
 
 
 def _strip_heredocs(command):

@@ -95,12 +95,14 @@ def test_modules_use_only_stdlib_and_approved_siblings(module):
         # (docs/specs/codex-failed-client-recovery.md).
         # fleet_msg is imported lazily by the `msg` verb (docs/specs/messaging.md);
         # fleet_msg_core by status_snapshot for the view counts (§11).
+        # fleet_statusline is imported lazily to write the statusline cache.
         "fleet": {"fleet_index", "fleet_errors", "fleet_codex", "fleet_lock",
                   "fleet_platform", "fleet_codex_failed_client_recovery",
-                  "fleet_msg", "fleet_msg_core"},
+                  "fleet_msg", "fleet_msg_core", "fleet_statusline"},
         "fleet_index": {"fleet_errors"},
         "fleet_errors": set(),
-        "fleet_codex": {"fleet_errors", "fleet_platform"},
+        # fleet_codex_schema is imported lazily for reviewed used-shape digests.
+        "fleet_codex": {"fleet_errors", "fleet_platform", "fleet_codex_schema"},
         "fleet_platform": set(),
     }
     for node in ast.walk(_tree(module)):
@@ -132,7 +134,7 @@ def test_inbound_calls_resolve_through_the_index_owner():
         "compose_prompt": {"index_teach_lines", "compose_context_digests"},
         "_recovered_brief": {"index_teach_lines"},
         "cmd_spawn": {"parse_context_arg"},
-        "main": {"cmd_index", "cmd_q"},
+        "_main": {"cmd_index", "cmd_q"},  # main() delegates to _main()
     }
     functions = {node.name: node for node in _tree("fleet").body
                  if isinstance(node, ast.FunctionDef)}

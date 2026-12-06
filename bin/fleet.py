@@ -906,6 +906,7 @@ def refuse_if_archived(name: str, record: dict, action: str) -> None:
         raise FleetCliError(
             f"{name}: archived -- history only, so `{action}` refuses it. "
             f"Start a new lane from its record: {_archived_respawn_command(name, record)}"
+            " (under a live supervisor claim, add the claim's own --nonce)"
             " (`fleet clean --tombstones` deletes every archived row)"
         )
 
@@ -944,13 +945,8 @@ def _archived_respawn_command(name: str, record: dict) -> str:
             argv += [flag, str(record[key])]
     if _codex_record_route(record) == "mcx":
         argv += ["--codex-adapter", "mcx"]
-    argv += ["--task", f"@{brief.as_posix()}" if brief else "<task>",
-             "--nonce", "<NONCE>"]
-    if PLATFORM.is_windows:
-        rendered = subprocess.list2cmdline(argv)
-    else:
-        rendered = " ".join(arg if arg in ("<task>", "<NONCE>", "<dir>")
-                            else shlex.quote(arg) for arg in argv)
+    argv += ["--task", f"@{brief.as_posix()}" if brief else "<task>"]
+    rendered = PLATFORM.quote_command(argv, literal=("<task>", "<dir>"))
     return "`" + rendered + "`"
 
 
@@ -1180,15 +1176,15 @@ def _quarantine_registry(path: Path):
 def _quarantine_artifacts() -> list:
     """Return sorted quarantine artifacts; delegate the glob to _quarantine_artifacts_at.
     An artifact marks an unresolved incident, not a fresh install. Readers:
-      * `_sweep_husks` (:14285) -- refuse on presence alone.
-      * `_doctor_check_autoclean` (:15672) -- report a sweep blocked by it.
-      * `_require_claim_holder`'s §9 arm (:19125) -- upgrades need complete records.
-      * `_acting_worker_identity` (:4821) -- only fresh absence proves no records.
-      * `_read_registry_readonly` (:5338) -- expose that distinction to views.
-      * `_doctor_check_registry` (:15943) -- a renamed-away path is not readable.
-      * `_identity_abstention_note` (:19003) -- name the incident-specific absence.
-      * `_print_snapshot_table` (:8616) -- render the stale-ok explanation.
-      * `_tombstone_releasing_body` (:20768) -- render the release explanation.
+      * `_sweep_husks` (:14738) -- refuse on presence alone.
+      * `_doctor_check_autoclean` (:16210) -- report a sweep blocked by it.
+      * `_require_claim_holder`'s §9 arm (:19698) -- upgrades need complete records.
+      * `_acting_worker_identity` (:4835) -- only fresh absence proves no records.
+      * `_read_registry_readonly` (:5593) -- expose that distinction to views.
+      * `_doctor_check_registry` (:16481) -- a renamed-away path is not readable.
+      * `_identity_abstention_note` (:19580) -- name the incident-specific absence.
+      * `_print_snapshot_table` (:8925) -- render the stale-ok explanation.
+      * `_tombstone_releasing_body` (:21340) -- render the release explanation.
     Restore the artifact's contents before removing it to re-arm the readers.    """
     return _quarantine_artifacts_at(state_dir())
 
@@ -2434,16 +2430,12 @@ def _openrouter_substrate(model):
 
 
 # Codex compatibility substrate: explicit `--codex-adapter mcx` dispatch.
-# mcx (on PATH) spawns and steers Codex CLI workers: `mcx spawn -m MODEL
-# "instructions"` prints an 8-char worker id and keeps one directory per worker
-# under $MCX_DIR holding `log`, `events.jsonl`, `result` and `state`.
-# `mcx result <id>` exits 2 while live, 0 when done, 1 when stopped or unknown.
-# `mcx steer <id> -` RESTARTS the run on the same Codex thread; `mcx stop <id>`
-# kills the process group. A Codex worker CANNOT commit under mcx's `codex exec
-# -a never --sandbox workspace-write` (a lane worktree's gitdir lives outside the
-# worker's cwd), so `fleet land` commits a dirty worktree's listed files
-# (`fleet_land._commit_dirty`). mcx state lives in the lane worktree's gitignored
-# `.mcx/` (MCX_DIR pinned); later verbs find the job from the row's `mcx_id`.
+# `mcx spawn` prints an 8-char worker id; `mcx result <id>` exits 2 while live,
+# 0 done, 1 stopped or unknown; `mcx steer <id> -` RESTARTS the run on the same
+# thread; `mcx stop <id>` kills the process group. The worker CANNOT commit (the
+# lane gitdir is outside its cwd), so `fleet land` commits a dirty worktree's
+# listed files (`fleet_land._commit_dirty`). State lives in the worktree's
+# gitignored `.mcx/`; later verbs find the job from the row's `mcx_id`.
 
 _CODEX_MODEL_RE = re.compile(r"^codex:(?P<bare>.+)$")
 _CODEX_WORKER_ID_RE = re.compile(r"^[A-Za-z0-9]{8}$")
@@ -2661,8 +2653,7 @@ def _codex_wait_store_empty() -> bool:
         return False
     if not stat.S_ISDIR(info.st_mode):
         return False
-    if not PLATFORM.is_windows and (
-            info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
+    if not PLATFORM.dir_is_owner_private(info):
         return False
     return not any(approvals.glob("*.json"))
 
@@ -4822,15 +4813,13 @@ def _acting_worker_identity(sid=None, registry=None) -> dict:
     """Resolve the caller sid through registry sid unions without mutating state.
     Return verdict, name, record, matches, candidates, registry_read and sid.
     One candidate resolves; zero is unresolved; multiple are ambiguous. Prefer live
-    matches to husks, and filter non-string names before sorting. A dispatch-window
-    body can legitimately be unresolved while its sid has not been persisted.
-    `registry_read` distinguishes a readable miss from abstention. Fresh absence
-    counts as read; absence with a quarantine artifact does not. A healthy registry
-    still answers identity so the §6.5 gate can recognize workers.
+    matches to husks. A dispatch-window body can be unresolved before its sid is
+    persisted. `registry_read` distinguishes a readable miss from abstention: fresh
+    absence counts as read; absence with a quarantine artifact does not.
     The presence-only refusal that closes it lives in `_require_claim_holder`
-    (`:19125`), because legacy upgrades also require a complete registry.
+    (`:19698`), because legacy upgrades also require a complete registry.
     `load_registry`
-    QUARANTINES a corrupt registry -- it RENAMES the file aside (`:1102`) -- and
+    QUARANTINES a corrupt registry -- it RENAMES the file aside (`:1257`) -- and
     must not be used for this read. Corrupt/unreadable state yields unresolved.
     """
     if sid is None:
@@ -4942,12 +4931,10 @@ def _resolve_worker_target(name):
 def _ceiling_refuses_dispatch(verb, now=None, force_band=False):
     """Return a dispatch refusal at the supervisor soft or hard band.
     Exempt absent FLEET_WORKER, absent sid and definite non-holders, in that order.
-    Unknown holder identity remains subject; unknown occupancy refuses. Read the
-    caller's own transcript and compare the supervisor soft and hard thresholds.
-    ``force_band`` override may pass the soft band, but never the hard ceiling.
-    The stamp-absence exemption can also exempt a hosted supervisor because the
-    daemon substitutes its environment; this is a current limitation (§18.4).
-    SPEC.md:204's worker-turn claim prohibition concerns the separate claim gate.
+    Unknown holder identity remains subject; unknown occupancy refuses. Compare the
+    caller's own transcript with the soft and hard thresholds; ``force_band`` may
+    pass the soft band, never the hard ceiling. A hosted supervisor can also be
+    exempted by stamp absence (current limitation, §18.4).
     RATIFIED DOCTRINE -- claim-nonce §18: The daemon substitutes the session
     environment wholesale, therefore no FLEET_WORKER observation, present or
     absent, is evidence about this body.
@@ -5014,9 +5001,8 @@ def transcript_limit_scan(sid: str, transcript_path=None):
     Walk newest-first past bookkeeping; the first API error or substantive message
     wins, so older 429s cannot override newer chatter or errors. Require structured
     isApiErrorMessage plus status 429 or error=rate_limit; quoted text cannot park.
-    Anchor local resets to the record timestamp. Missing time/zone evidence leaves
-    a null horizon for manual recovery. Missing/unreadable transcript access returns
-    (False, None, None). An explicit path avoids repeating the caller's resolution.
+    Anchor local resets to the record timestamp (no zone evidence: null horizon).
+    An unreadable transcript returns (False, None, None).
     """
     try:
         path = Path(transcript_path) if transcript_path else find_transcript_path(None, sid)
@@ -5229,8 +5215,8 @@ def recompute_worker_native(name: str, record: dict, roster_entries: list) -> di
     2. Keep sid-less launches working until claim expiry, then mark dead.
     3. Live roster busy/waiting means working; waiting carries a permission flag.
     4. Idle, dead or missing roster entries require a fresh outcome, else investigate.
-    Freshness checks sid and last_dispatch_at (else created) so an earlier turn's
-    outcome cannot vouch for this one. Startup entries use the shared grace window.
+    Freshness checks sid and last_dispatch_at (else created), so an earlier
+    turn's outcome cannot vouch for this one. Startup uses the shared grace window.
     """
     updated = dict(record)
     updated.pop("waiting_for_permission", None)
@@ -6161,8 +6147,7 @@ VERB_EFFECT_ORDINARY = ("spawn", "status", "peek", "result", "pr-poll",
 VERB_EFFECT_TIERS = ("ordinary", "disruptive", "destructive")
 
 # Residuals describe a flag-qualified verb when its destructive flag is absent;
-# bare verbs stay out of the tuples so a missing flagged token fails toward
-# unknown/destructive.
+# bare verbs stay out of the tuples so a missing token fails toward destructive.
 #   * doctor: report-only without --repair.
 #   * sup-decision: show without writing flags.
 #   * homes: list without --add/--retire.
@@ -6240,8 +6225,7 @@ def multi_fleet_arming(look=None, population=None, install=None) -> dict:
     Unreadable lists or unparseable records arm because the population is unknown.
     Otherwise fewer than two candidate homes stays unarmed without disk reads.
     Count readable, unreadable and quarantined homes; exclude known uninitialized
-    homes, which cannot resolve membership. Reuse a supplied lookup census so each
-    home is read once per invocation; two counted homes arm the guard.
+    homes. Reuse a supplied lookup census; two counted homes arm the guard.
     """
     if look is None:
         look = lookup_home_for_sid(None, population=population, install=install)
@@ -6638,10 +6622,8 @@ def status_snapshot(now=None, include_archived: bool = False) -> dict:
 
 # Shared tmux notification transport for keeper and supervisor verbs; the
 # sanitizer lives here so the dependency stays one-way. Deliver only to the
-# registered fleet target (terminal-surface D7). Sanitize at delivery:
-# worker-writable newlines could submit prompt lines, controls could obscure
-# text, and a leading dash could become a tmux option. Prefix first, then
-# sanitize and bound the whole line.
+# registered fleet target (terminal-surface D7). Sanitize at delivery (newlines,
+# controls and a leading dash are hazards): prefix first, then bound the line.
 
 # Routing prefixes shared with skills/fleet/SKILL.md and both notification producers.
 KEEPER_LINE_PREFIX = "KEEPER: "
@@ -7497,8 +7479,7 @@ def cmd_init(args, *, create_in=None) -> int:
     statusline setup render in the resolved home. Preserve existing registries,
     refuse corrupt registries, and regenerate settings using sys.executable.
     Bare init writes only in cwd; --statusline installs the machine statusline.
-    The §7 continuity gate reads the home being initialized, so another home's
-    claim cannot block this home's creation."""
+    The §7 continuity gate reads the home being initialized."""
     global FLEET_HOME
     # Gate the creation target before home resolution. Restore the module global
     # immediately so another main() call cannot inherit this command's target.
@@ -7549,8 +7530,8 @@ def cmd_spawn(args, run=subprocess.run, which=shutil.which, sleep=time.sleep,
     the joined sid with retries. A matching fast completion can establish an
     idle result even when roster join expires. Roll back only our own pre-claim.
     If a launched turn cannot commit, retain its recovery record, print its sid
-    and return nonzero rather than invite a second dispatch. The sid-keyed token
-    ceiling is written only after join; native dispatch rejects USD budgets."""
+    and return nonzero. The token ceiling is written only after join; native
+    dispatch rejects USD budgets."""
     _supervisor_gate("spawn", nonce=getattr(args, "nonce", None))
     if os.path.lexists(Path(FLEET_HOME) / "state" / "msg" / "ids" / f"{args.name}.json"):
         raise FleetCliError(
@@ -9814,11 +9795,11 @@ def _cmd_send_native(name: str, message: str,
                      *, stream_retry=False, manager_source=None) -> int:
     """Queue mail for a working worker or fork-steer an idle one.
     Fetch the roster outside the lock, then re-read/recompute under a fresh lock.
-    Refuse dead, interrupted, suspected-dead, limited and other unsupported states.
+    Refuse dead, interrupted, suspected-dead, limited and unsupported states.
     For idle workers, check cumulative tokens and pre-claim working. Outside the
-    lock, append mail before composing/draining it and dispatch with resume_sid.
-    Commit the new sid, ceiling and steered event with retries. On failure restore
-    claimed mail and roll back only a record still in this call's pre-claim state.
+    lock, append mail, compose/drain it and dispatch with resume_sid. Commit the
+    new sid, ceiling and steered event with retries. On failure restore claimed
+    mail and roll back only a record still in its pre-claim state.
     `stream_retry` fork-steers a proven transient API-error death (§8)."""
     # Record caller sid on mail events for interface-fork divergence detection.
     # The claimless interface tier cannot prevent forks through continuity gating;
@@ -10059,8 +10040,7 @@ def _mint_wake_nonce(claim: dict, now=None, replace: bool = False) -> str:
     Always replace any outstanding pending value; preserve the replaced hash in
     the prior slot so a slower body presenting it is not locked out.
     `replace=True` (a dispatch retry) overwrites the pending value WITHOUT
-    shifting it to the prior slot: the replaced attempt's nonce dies with it,
-    so only the attempt dispatch_bg committed can boot.
+    shifting it to the prior slot: the replaced attempt's nonce dies with it.
     """
     if now is None:
         now = datetime.now(timezone.utc)
@@ -11954,11 +11934,10 @@ def cmd_release(args) -> int:
 def _dead_suspected_hung_stream(name: str, record: dict,
                                 roster_entries: list) -> bool:
     """Whether a roster-live row is a turn that died mid-stream, not a live turn.
-    The session process outlives its stream, so the roster stays keyed while the
-    probe concludes dead-suspected. Accept that row without --force only when
-    BOTH the probe says dead-suspected AND the transcript tail's newest
-    qualifying record is an API stream death (queue item 31). A running turn
-    keeps the refusal.
+    The session process outlives its stream, so the roster stays keyed. Accept
+    that row without --force only when BOTH the probe says dead-suspected AND the
+    transcript tail's newest qualifying record is an API stream death (queue item
+    31). A running turn keeps the refusal.
     """
     if recompute_worker_native(name, record, roster_entries).get("status") != "dead-suspected":
         return False
@@ -11974,10 +11953,9 @@ def _cmd_respawn_native(args, before: dict, run=subprocess.run, which=shutil.whi
     """Reset context with a fresh native dispatch under the same worker name.
     Use the roster running-turn predicate; ambiguous roster data refuses.
     --force stops a live sid and records a tombstone, then rechecks the roster
-    (one grace recheck; any still-live result aborts). Sweep the most recent
-    sids being retired. Carry configuration, provenance, costs and prior
-    retired_sids into a sid-less pre-claim, then commit the new sid/ceiling.
-    Dispatch failure restores the exact prior record."""
+    (one grace recheck; any still-live result aborts). Carry configuration,
+    provenance, costs and retired_sids into a sid-less pre-claim, then commit the
+    new sid/ceiling. Dispatch failure restores the exact prior record."""
     # Apply the ceiling here as well as in cmd_respawn for direct callers.
     # --task starts new work; bare respawn remains permitted as over-ceiling recovery.
     if getattr(args, "task", None):
@@ -12806,9 +12784,9 @@ def _cmd_kill_codex_native(name: str, rec: dict, connect=None) -> int:
     The host owns the app-server child, so a host that is gone (no metadata,
     dead pid) or that is now a different generation cannot be running this
     row's turn: the row is marked dead with that reason. A live host of the
-    row's generation receives one public `turn/interrupt` for a working row
-    and must then prove that exact turn terminal. Uncertainty stays reserved and
-    dead-suspected; it never becomes a successful tombstone or a blind retry."""
+    row's generation receives one public `turn/interrupt` for a working row and
+    must then prove that turn terminal. Uncertainty stays dead-suspected; it
+    never becomes a successful tombstone or a blind retry."""
     from fleet_codex import HostUnavailable
     connect = connect or _codex_existing_client
     with fleet_lock():
@@ -13065,7 +13043,7 @@ def _resolve_supervisor_lifecycle_target(verb):
             f"the body cannot be identified. Never decide blind: run `fleet doctor` "
             f"and inspect supervisor/INCARNATION.", rc=3)
     # Use a read without repair for the pre-flight
-    # resolution that runs from `cmd_kill:12549` / `cmd_respawn:11816`, before
+    # resolution that runs from `cmd_kill:12969` / `cmd_respawn:12235`, before
     # fleet.lock. Quarantining here would be an unlocked write destroying evidence.
     # Distinguish unreadable registry from a readable registry without a holder.
     # The refusal supplies its own --repair hint, so suppress the loader's copy.
@@ -13096,9 +13074,9 @@ def _supervisor_lifecycle_target(verb, name):
     if name == SUPERVISOR_BODY_NAME:
         return _resolve_supervisor_lifecycle_target(verb)
     # Read without repair from
-    # `cmd_kill:12549` / `cmd_respawn:11816`, ahead of either verb's `fleet_lock`,
+    # `cmd_kill:12969` / `cmd_respawn:12235`, ahead of either verb's `fleet_lock`,
     # so corruption remains for the ordinary path's lock-held loader.
-    # `cmd_respawn:11840-11847` spells out that design -- resolve under the lock.
+    # `cmd_respawn:12259-12266` spells out that design -- resolve under the lock.
     # On corruption return None to route there; its loader refuses with the actual
     # registry error rather than an unknown-worker result from an empty substitute.
     try:
@@ -13349,8 +13327,7 @@ def _cmd_respawn_supervisor(args, name, rec, claim, *, run, which, sleep, clock)
     than waiting for seizure. Nonce transfer is forbidden (CN:1658-1662, §6.5).
     After release steering/wait, stop and tombstone, verify caller-side B6, then
     dispatch. claim=None skips release for a husk but retains the boot ritual.
-    Steer refusal/timeout aborts before destructive work; delivered steering can
-    already have queued mail or forked the holder."""
+    Steer refusal/timeout aborts before destructive work."""
     if claim is None and _codex_record_route(rec) == "native":
         raise FleetCliError(
             f"{name}: a native supervisor without the current claim cannot "
@@ -13726,10 +13703,10 @@ def _clean_spares_released_body_evidence(record, released_by, live_sids) -> bool
     """Whether deleting a record could change the released-claim wedge evidence.
     Deleting a release tombstone's carrier while the body's sid union is
     roster-live re-arms the wedge; deleting an untombstoned carrier can disarm
-    a live one. Protect both until the body is gone. Absence cannot substitute
-    for a tombstone: unresolved identities and unreadable registries leave no
-    carrier and must fail closed. Unknown roster liveness spares evidence
-    because deletion is irreversible. Absent/unreadable claims protect nothing."""
+    a live one. Protect both until the body is gone. Unresolved identities and
+    unreadable registries leave no carrier and must fail closed. Unknown roster
+    liveness spares evidence (deletion is irreversible). Absent/unreadable
+    claims protect nothing."""
     if not released_by:
         return False
     sids = _record_sids(record)
@@ -14210,9 +14187,8 @@ def _archive_eligible(name, record, roster_entries, now,
     and shared PID/mail/claim vetoes.
     TTL eligibility requires native/unarchived, idle/dead/interrupted, current sid
     absent or dead in the roster, an outcome, and last_activity older than TTL.
-    Also protect a released-body record currently wedging the fleet: archiving it
-    must not remove the evidence the guard reads. Ordinary live retired sids are
-    skipped by the removal loop rather than vetoing the whole TTL archive."""
+    Also protect a released-body record currently wedging the fleet. Ordinary live
+    retired sids are skipped by the removal loop, not a veto."""
     if reap and _reap_peer_authority_protected(record):
         return (False, "peer-authority")
     # Share one claim read across both claim-keyed archive gates.
@@ -14388,8 +14364,9 @@ def _archive_move_and_rm(n, sid, retired, dest_dir, roster_entries, run, which,
             continue
         # Use the CLI roster id: a rejected guessed ref can masquerade as already gone.
         entry_ref = entry.get("id") if isinstance(entry, dict) else None
+        detail = []
         ok, outcome = _rm_native_session_status(
-            s, run=run, which=which,
+            s, run=run, which=which, detail=detail,
             ref=entry_ref if isinstance(entry_ref, str) and entry_ref else None)
         if ok:
             # Gone is success-equivalent: the desired roster absence already holds.
@@ -14397,7 +14374,7 @@ def _archive_move_and_rm(n, sid, retired, dest_dir, roster_entries, run, which,
             continue
         # Report nonfatal removal reasons; a committed tombstone remains resumable.
         print(f"fleet: {n}: rm {s[:8]}... {_rm_deferred_line(outcome)} -- "
-              f"{_rm_outcome_note(outcome)}", file=sys.stderr)
+              f"{_rm_outcome_note(outcome, detail)}", file=sys.stderr)
 
 
 def _native_job_ref(sid: str) -> str:
@@ -14457,12 +14434,15 @@ def _classify_native_cli_result(proc) -> str:
 
 
 def _rm_native_session_status(sid: str, run=subprocess.run, which=shutil.which,
-                              timeout: int = 30, ref: str = None) -> tuple:
+                              timeout: int = 30, ref: str = None,
+                              detail: list = None) -> tuple:
     """Best-effort remove a native roster entry and its backing job directory.
     Return (ok, outcome); ok/gone succeed, no-claude/error cover unrun attempts.
     Prefer caller-supplied ref from the CLI; otherwise derive a short id. Retry
     with full sid only for an unclassified failure, not gone/daemon-transient.
-    Never raise: archival callers report removal failures and continue."""
+    Never raise: archival callers report removal failures and continue.
+    When detail is a list, an unclassified failure appends the CLI's own
+    last output line, so the caller can say why rm failed."""
     try:
         exe = resolve_claude_executable(which)
     except ClaudeNotFoundError:
@@ -14478,6 +14458,12 @@ def _rm_native_session_status(sid: str, run=subprocess.run, which=shutil.which,
         outcome = _classify_native_cli_result(proc)
         if outcome in ("ok", "gone"):
             return (True, outcome)
+        if outcome == "failed" and detail is not None:
+            lines = [ln.strip() for ln in
+                     f"{proc.stderr or ''}\n{proc.stdout or ''}".splitlines()
+                     if ln.strip()]
+            detail.append(f"claude rm {r[:8]} exit {proc.returncode}"
+                          + (f": {lines[0][:200]}" if lines else ": no output"))
         if outcome == "daemon-transient":
             return (False, outcome)
     return (False, outcome)
@@ -14500,7 +14486,7 @@ def _rm_deferred_line(outcome: str) -> str:
     return f"{NATIVE_RM_DEFERRED_PREFIX} ({outcome})"
 
 
-def _rm_outcome_note(outcome: str) -> str:
+def _rm_outcome_note(outcome: str, detail: list = None) -> str:
     """Explain whether a failed native removal should be retried or investigated.
     Hygiene cannot revive a daemon by dispatching a billable worker as a side effect."""
     if outcome == "daemon-transient":
@@ -14511,6 +14497,8 @@ def _rm_outcome_note(outcome: str) -> str:
         return "claude not on PATH"
     if outcome == "error":
         return "the rm subprocess could not be run"
+    if detail:
+        return "rm failed: " + "; ".join(detail)
     return "unknown rm failure"
 
 
@@ -14533,8 +14521,8 @@ def cmd_archive(args, run=subprocess.run, which=shutil.which,
     matches; then move evidence and best-effort remove nonlive sids, so an
     interrupted move resumes into the same directory. Suspicious rosters refuse
     the whole invocation, including dry-run. The §7 caller gate applies, even to
-    previews. The internal as_autoclean_tier argument (set only by cmd_autoclean,
-    no CLI flag) keeps autoclean's structural exemption while the claim is fresh."""
+    previews. The internal as_autoclean_tier argument (no CLI flag) keeps
+    autoclean's structural exemption while the claim is fresh."""
     if not as_autoclean_tier:
         _supervisor_gate("archive", nonce=getattr(args, "nonce", None))
     name = getattr(args, "name", None)
@@ -14798,8 +14786,9 @@ def _sweep_husks(dry_run: bool, run=subprocess.run, which=shutil.which,
             continue
         # Use the roster id so a durable gone-success event cannot rest on a guessed ref.
         entry_ref = entry.get("id")
+        detail = []
         ok, outcome = _rm_native_session_status(
-            sid, run=run, which=which,
+            sid, run=run, which=which, detail=detail,
             ref=entry_ref if isinstance(entry_ref, str) and entry_ref else None)
         if ok:
             # Already gone satisfies removal even if the fetched roster snapshot was stale.
@@ -14809,7 +14798,7 @@ def _sweep_husks(dry_run: bool, run=subprocess.run, which=shutil.which,
         else:
             deferred.append(sid)
             print(f"husk: rm {sid} ({display}) {_rm_deferred_line(outcome)} -- "
-                  f"{_rm_outcome_note(outcome)}", file=sys.stderr)
+                  f"{_rm_outcome_note(outcome, detail)}", file=sys.stderr)
     if deferred:
         # Return deferrals for the durable stamp/event doctor reads, as well as stderr.
         print(f"husk: {len(deferred)} husk(s) left on the roster for the next "
@@ -18540,12 +18529,10 @@ def _holder_is_limited(holder_sid) -> bool:
 
 def _registry_records_or_none():
     """Read registry records for identity, or None when unreadable.
-    `load_registry`
-    QUARANTINES a corrupt registry -- it renames the file aside (`:1095`) --
-    so using it here would write from the read-only supervisor gate.
-    Quarantine belongs to explicit lock-held mutation. D4's
-    rule for the view path (`:5326`) applies here too. An unreadable registry
-    leaves callers with their bare-sid comparison, never a quarantine side effect.
+    `load_registry` QUARANTINES a corrupt registry -- it renames the file aside (`:1250`) --
+    so it must not run from the read-only gate.
+    Quarantine belongs to lock-held mutation; D4's
+    rule for the view path (`:5581`) applies here too.
     """
     ok, _reason, data = _read_registry_readonly()
     return data if ok else None
@@ -18571,13 +18558,10 @@ def _releaser_body_is_tombstoned(released_by, registry) -> bool:
 def _releaser_live_sids(claim, live_sids: set, registry=None) -> set:
     """Return roster-live sids belonging to the released body; empty means no wedge.
     Fleet-tombstoned carriers disarm first. Otherwise include the releaser itself
-    and live sids from carriers created no later than released_at. Fork-steer
-    mutates a record in place; respawn creates a new body and must not keep the
-    old release wedged forever. Second-precision ties arm the gate.
-    Unreadable registry or timestamps disable union matching for that record,
-    leaving the bare released_by_sid comparison. Return actual live sids so
-    refusals name sessions an operator can act on.
-    """
+    and live sids from carriers created no later than released_at (respawn must
+    not keep the old release wedged forever). Second-precision ties arm the gate.
+    Unreadable registry or timestamps leave the bare released_by_sid comparison.
+    Return live sids so refusals name them for the operator."""
     if not isinstance(claim, dict) or claim.get("state") != "released":
         return set()
     released_by = claim.get("released_by_sid")
@@ -18615,9 +18599,9 @@ def _releaser_is_roster_live(claim, live_sids: set, registry=None) -> bool:
     Both boot and lifecycle gates use this pure predicate, with IO supplied by
     callers. _releaser_live_sids owns the tombstone and fork-steer age boundaries.
     The sid union handles forks whose claim still names their earlier session;
-    sites that already key on the union (`:4387, :4422, :4452, :4491, :4528, :4584, :4663, :5732, :12652, :12815, :13080, :13304, :13340, :13582, :13583, :13671, :13681, :13692, :14311, :14586, :14587, :14622, :14710, :17994, :20921, :20933, :24665, :24860, :24861, :24961, :25025, :25087, :26126, :26128, :26165, :26693`).
+    sites that already key on the union (`:4647, :4682, :4712, :4751, :4788, :4842, :4921, :5987, :13061, :13224, :13488, :13712, :13748, :14013, :14014, :14107, :14117, :14128, :14228, :14764, :15066, :15067, :15102, :15190, :18554, :21492, :21504, :21651, :25236, :25431, :25432, :25532, :25596, :25658, :26733, :26735, :26772, :27299, :30317`).
     No foreign sid enters a record's retired_sids: every writer appends the record's
-    OWN prior sid alone: :10896, :11670, :16282, :27625. This makes union identity
+    OWN prior sid alone: :11317, :12089, :16823, :28229. This makes union identity
     safe; the age boundary distinguishes respawn.
     Missing registry data falls back to the bare sid comparison.
     """
@@ -18637,8 +18621,7 @@ def supervisor_claim_decision(claim, live_sids: set, latest_entry, now=None,
     3. Proven continuity with gone or same holder: resume.
     4. Gone holder: freeze, refuse or seize by heartbeat and epoch evidence;
        otherwise refuse explicitly.
-    A caller-supplied sid alone cannot disarm the live-holder check. Registry
-    input enables the releaser union; absent input retains the bare comparison.
+    A caller-supplied sid alone cannot disarm the live-holder check.
     """
     if now is None:
         now = datetime.now(timezone.utc)
@@ -19305,8 +19288,7 @@ def _supervisor_gate(verb, nonce=None, now=None, send_target=None):
     it. Absent, legacy or stale claims disarm; unreadable heartbeat or roster
     data fails open. A released claim with a live releaser arms independently
     (`_wedged_release_gate`). Autoclean's exemption crosses delegation via
-    as_autoclean_tier. Send to the current claim holder has its own carve-out
-    below. Validation never rotates a nonce.
+    as_autoclean_tier. Validation never rotates a nonce.
     """
     _refuse_ph(nonce=nonce)
     caller = current_caller_session()
@@ -19339,20 +19321,19 @@ def _supervisor_gate(verb, nonce=None, now=None, send_target=None):
         return                      # no generation to demand (§9)
     if _nonce_presentation(claim, nonce) is not None:
         return                      # continuity proved -- validate without minting
-    # Send to the current claim holder is an upward mailbox append and needs no nonce.
-    # Resolve the physical record first, then compare identity against this claim;
-    # a moved claim or supervisor-shaped husk does not qualify. Other verbs stay gated.
+    # Send to the current claim holder is an upward mailbox append and needs no
+    # nonce: resolve the physical record, then compare identity with this claim.
     # SAFETY INVARIANT: no foreign sid enters retired_sids; each
-    # writer appends that record's OWN prior sid alone (:10896, :11670, :16282,
-    # :27625) -- so union identity cannot make one body answer for another.
-    # Read registry identity without quarantine; unreadable data declines the carve-out.
+    # writer appends that record's OWN prior sid alone (:11317, :12089, :16823,
+    # :28229) -- so union identity cannot make one body answer for another.
+    # Read without quarantine; unreadable data declines the carve-out.
     if verb == "send" and send_target is not None:
         # `_registry_records_or_none`, NEVER `load_registry`: this gate is read-only.
         # load_registry QUARANTINES a corrupt registry -- it RENAMES the
-        # file aside (`:1095`), which is a write. Routing the identity read
+        # file aside (`:1250`), which is a write. Routing the identity read
         # through the read-only helper preserves evidence.
         # The helper declines unreadable data and
-        # names this gate as its reason (`:17968`).
+        # names this gate as its reason (`:18530`).
         _records = _registry_records_or_none()
         _workers = _records.get("workers") if isinstance(_records, dict) else None
         resolved_rec = (_workers.get(send_target)
@@ -19650,9 +19631,8 @@ def _require_claim_holder(sid_override=None, nonce=None, verb="sup", mint=True, 
     so acknowledgment, mint and verb mutation are atomic. Emit notices only after
     commit; failed verbs must neither rotate nor deliver a generation.
     Validation: live accepts; pending accepts and promotes; prior accepts quietly;
-    legacy sid equality upgrades once subject to affirmative non-worker identity
-    and quarantine completeness; all other values refuse. Worker turns are gated
-    before claim reads. This enforces the journal's single-writer contract.
+    legacy sid equality upgrades once (non-worker identity, complete registry);
+    all other values refuse. Worker turns are gated before claim reads.
     """
     # Resolve caller identity once, including --sid, for role and continuity checks.
     # SPEC.md:281 makes refused the doctor alarm kind, so role classification must
@@ -19661,13 +19641,11 @@ def _require_claim_holder(sid_override=None, nonce=None, verb="sup", mint=True, 
     caller = sid_override or current_caller_session()
     if not caller:
         raise FleetCliError("caller session unknown -- pass --sid or run from a Claude session")
-    # Gate worker turns by registry sid union before reading the claim.
-    # SPEC.md:204 forbids FLEET_WORKER as the identity key; the environment witness
-    # is not body identity. A worker must not upgrade a legacy claim via sid equality.
-    # Unresolved dispatch windows and supervisor-shaped bodies abstain; all-worker
-    # ambiguity refuses, while mixed ambiguity abstains. An unreadable registry
-    # also abstains here so release can recover; legacy upgrade below requires
-    # affirmative non-worker identity and a complete registry.
+    # Gate worker turns by registry sid union before reading the claim. A worker
+    # must not upgrade a legacy claim via sid equality. Unresolved windows,
+    # supervisor-shaped bodies, mixed ambiguity and an unreadable registry abstain;
+    # all-worker ambiguity refuses. Legacy upgrade below requires affirmative
+    # non-worker identity and a complete registry.
     # RATIFIED DOCTRINE -- claim-nonce §18: The daemon substitutes the session
     # environment wholesale, therefore no FLEET_WORKER observation, present or
     # absent, is evidence about this body.
@@ -19714,10 +19692,9 @@ def _require_claim_holder(sid_override=None, nonce=None, verb="sup", mint=True, 
         # Require completeness as well as readable identity: a recreated registry may
         # omit live records now held in quarantine. Presence alone blocks upgrade.
         # PRESENCE-ONLY, REGISTRY PRESENT OR NOT, verbatim as _sweep_husks
-        # spells it at `:14282`. Rename preserves mtime, so age ordering cannot prove
-        # that a newer registry restored all quarantined records. Scope this check to
-        # legacy upgrade: making the shared identity reader abstain would let a known
-        # worker through the earlier worker-turn gate.
+        # spells it at `:14735`: rename preserves mtime, so age cannot prove a newer
+        # registry restored all records. Scoped to legacy upgrade; making the shared
+        # reader abstain would let a known worker through the worker-turn gate.
         legacy_artifacts = _quarantine_artifacts()
         if legacy_artifacts:
             raise FleetCliError(
@@ -20810,9 +20787,8 @@ def _wave_external_lines(repo, lanes, base, run=subprocess.run, aliases=None):
     """Count lines this wave's lanes landed in repositories other than ``repo``.
     Git numstat is repository-scoped. A lane `_wave_lane_worktree` resolves via
     ``git worktree list`` is a worktree of this repository, even as a sibling
-    directory; a pruned lane still counts here when its record keeps the merged
-    branch. A lane joining neither landed elsewhere or was never registered, so
-    the count is UNMEASURED rather than zero.
+    directory; a pruned lane still counts when its record keeps the merged
+    branch. A lane joining neither is UNMEASURED rather than zero.
     """
     if not lanes:
         return "0 (MEASURED: no lanes landed this wave)"
@@ -21445,10 +21421,9 @@ def cmd_sup_release(args, run=subprocess.run, which=shutil.which) -> int:
     Write the released claim from an explicit key set so the legacy branch
     cannot resurrect session_id or nonce fields; carry pending handoffs
     explicitly. Validate without minting. Both writes hold fleet_lock. Release
-    must commit before the tombstone: a crash between them leaves a released
-    claim with a live releaser, which B6 refuses until that body exits, whereas
-    the reverse could freeze a held claim. Release retains INCARNATION so boot
-    can tell an orderly stand-down from an absent claim."""
+    commits before the tombstone: a crash between them leaves a released claim
+    with a live releaser (B6 refuses), whereas the reverse could freeze a held
+    claim. Release retains INCARNATION so boot can see an orderly stand-down."""
     if _claim_uses_native_codex():
         return _cmd_codex_sup_release(args)
     with fleet_lock():
@@ -26480,8 +26455,7 @@ def cmd_sup_decision(args) -> int:
           decision. NOT claim-gated: the interface holds no claim (§3.1).
       --clear                                remove the open decision.
       (no flag)                              show the current decision.
-    The supervisor never writes its own answer (§8). This is ROUTING, not
-    authorization: operator gates stay human under an unattended supervisor."""
+    This is ROUTING, not authorization: operator gates stay human (§8)."""
     raising = getattr(args, "question", None) is not None
     answering = getattr(args, "answer", None) is not None
     clearing = bool(getattr(args, "clear", False))
@@ -27243,8 +27217,7 @@ def _dispatch_supervisor_body(campaign, mode, model, *, setting_sources=None,
 def _render_successor_task(successor_inc: str, old_inc: str, handoff_token: str) -> str:
     """Render the successor's task-file bootstrap, with POSIX-style paths.
     The task file carries the plaintext handoff token; the claim stores its
-    hash, and complete/abort unlinks the file. Token verification tolerates a
-    fork-steer that changes the successor's sid.
+    hash, and complete/abort unlinks the file. Verification tolerates a sid change.
     Redirect boot output, extract verdict/incarnation/nonce, read bounded
     slices, then remove the nonce-bearing bundle. The bundle uses the registered
     successor worker name so worker cleanup can sweep it after a crash."""
@@ -27796,13 +27769,11 @@ def cmd_sup_handoff_begin(args, which=shutil.which, run=subprocess.run,
                           sleep=time.sleep, clock=time.monotonic) -> int:
     """Checkpoint and dispatch a successor, then join its roster identity.
     Journal HANDOFF-BEGIN before dispatch so a crash leaves evidence. Dispatch
-    and polling run outside fleet_lock; dispatch failure and DOA set the
-    operator-visible abort flag. Validate executable and instance settings
-    before the lock so missing prerequisites leave no partial handoff state.
-    This launch builds its own --bg argv: incarnation ids fail dispatch_bg's
-    name guard, and its wedge retry could spawn two successors per attempt.
-    Carry --settings and strip the predecessor's sid via _worker_env. Inherit
-    the holder's model, permission mode and setting_sources when the flag is
+    and polling run outside fleet_lock; dispatch failure and DOA set the abort
+    flag. Validate executable and settings before the lock. This launch builds its
+    own --bg argv (incarnation ids fail dispatch_bg's name guard; its wedge retry
+    could spawn two successors). Carry --settings, strip the predecessor's sid via
+    _worker_env, and inherit the holder's model, mode and setting_sources when
     omitted; a missing predecessor setting refuses rather than select bypass."""
     # Empty values from a quoted `--model ""` are equivalent to omission;
     # normalise before either handoff policy branch evaluates the model.
@@ -28639,11 +28610,10 @@ def _claim_holder_dead_note(claim, inc, age):
 
 def supervisor_status_line(now=None):
     """One-line supervisor status/nag for VIEWS (SessionStart hook, doctor,
-    sup-status). File-only by mandate (spec §4 nag predicate + terminal-
-    surface doctrine): no lock, no roster read, no subprocess -- the
-    heartbeat timestamp alone carries liveness, so this may false-fire on a
-    live idle supervisor (accepted: the nag is advisory; seizure stays
-    gated on roster-gone in sup-boot). Never raises; None = GOALS absent
+    sup-status). File-only by mandate (spec §4 nag predicate): no lock, no
+    roster read, no subprocess -- the heartbeat timestamp alone carries
+    liveness, so it may false-fire on a live idle supervisor (accepted; seizure
+    stays gated on roster-gone in sup-boot). Never raises; None = GOALS absent
     or dormant."""
     try:
         if not supervisor_goals_active():
@@ -30010,10 +29980,9 @@ def _absorb_minted_flag_values(argv: list) -> list:
 def _wake_incarnation(name: str, old_sid: str) -> str:
     """The incarnation a wake of supervisor row `name` must resume.
     A seize keeps the body's sid but mints a new incarnation id and never
-    renames the roster row, so the row name alone names a dead generation. When
-    the live claim's holder record IS this body, the claim's incarnation wins;
-    otherwise the row-name value stands and `_wake_supervisor_native` refuses
-    under the lock. Defined after every cited line so it shifts no self-citation.
+    renames the roster row, so the row name can name a dead generation. When the
+    live claim's holder IS this body, the claim's incarnation wins; otherwise the
+    row-name value stands and `_wake_supervisor_native` refuses under the lock.
     """
     incarnation_id = name.split("|")[1]
     live_claim = read_incarnation()
