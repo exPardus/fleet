@@ -317,7 +317,11 @@ bounded exact-turn public-evidence file; `result` requires complete durable
 item text and token usage and takes no lock, performs no RPC, and writes
 nothing. Busy `send` uses
 `turn/steer` with `expectedTurnId`; idle send and `resume-limited` start one
-turn on the same thread. When a replacement host has a new generation, `send`
+turn on the same thread. Native supervisor send additionally compares its full
+reserved claim and registry row, pending operation, current turn, and host
+generation immediately before provider IPC; drift calls neither mutation and
+restores the still-owned single mail claim for retry. When a replacement host
+has a new generation, `send`
 and `respawn` first reserve one `thread/resume` for the exact recorded provider
 thread, validate its cwd/model/permission profile and unchanged newest turn,
 then conditionally adopt the new generation only if the complete reserved row is

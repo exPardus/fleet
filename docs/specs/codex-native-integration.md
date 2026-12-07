@@ -428,7 +428,11 @@ Native supervisor send uses a metadata-only `thread/read` plus the two newest
 item-free turns from `thread/turns/list`; it never hydrates an unbounded
 supervisor transcript merely to steer the active turn. The claim, host
 generation, thread, and current turn are checked again at the mutation and
-commit boundaries. If host IPC loses the response after the operation journal
+commit boundaries. Immediately before provider IPC, send compares the complete
+reserved claim and registry row and the exact pending operation, and validates
+the client's host generation. Drift aborts before `turn/steer` or `turn/start`,
+releases only the still-owned reservation, and restores its single claimed mail
+file for retry. If host IPC loses the response after the operation journal
 has durably observed the provider result, Fleet reads that exact operation by
 ID and payload digest and commits it without another `turn/steer` or
 `turn/start`. Any prepared/accepted/uncertain journal state remains reserved;

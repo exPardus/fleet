@@ -658,6 +658,60 @@ def test_native_send_steers_only_the_claimed_active_turn(
     assert not (supervisor_home / "mailbox" / f"{THREAD_ID}.md").exists()
 
 
+@pytest.mark.parametrize(
+    "thread_status,turn_status,expected_method",
+    [("active", "inProgress", "turn/steer"),
+     ("idle", "completed", "turn/start")],
+    ids=["active-steer", "idle-start"],
+)
+@pytest.mark.parametrize(
+    "drift",
+    ["claim-turn", "claim-generation", "host-generation", "registry-turn"],
+)
+def test_native_send_final_cas_refuses_preprovider_drift_without_losing_mail(
+        supervisor_home, monkeypatch, thread_status, turn_status,
+        expected_method, drift):
+    name, _inc = _seed_native_supervisor(supervisor_home)
+    client = FakeLifecycleClient(
+        supervisor_home, thread_status=thread_status, turn_status=turn_status)
+    monkeypatch.setattr(fleet, "_codex_existing_client", lambda _home: client)
+    original_claim_mailbox = fleet.claim_mailbox
+
+    def claim_then_drift(sid):
+        queued, claim_path = original_claim_mailbox(sid)
+        if drift == "registry-turn":
+            data = fleet.load_registry()
+            data["workers"][name]["codex_turn_id"] = NEWER_TURN_ID
+            fleet.save_registry(data)
+        else:
+            claim = fleet.read_incarnation()
+            if drift == "claim-turn":
+                claim["current_turn_id"] = NEWER_TURN_ID
+            elif drift == "claim-generation":
+                claim["incarnation_id"] = "inc-replaced-generation"
+            else:
+                claim["host_generation"] = "host-generation-replaced"
+            fleet.write_incarnation(claim)
+        return queued, claim_path
+
+    monkeypatch.setattr(fleet, "claim_mailbox", claim_then_drift)
+    message = f"deliver once after {drift}"
+
+    with pytest.raises(
+            fleet.FleetCliError,
+            match="changed before provider mutation.*restored for retry"):
+        fleet.cmd_send(_send_args(name=name, message=message))
+
+    methods = [op["payload"]["method"] for op in client.operations]
+    assert methods == ["thread/read", "thread/turns/list"]
+    assert expected_method not in methods
+    mail_files = list((supervisor_home / "mailbox").glob(f"{THREAD_ID}.md*"))
+    assert mail_files == [supervisor_home / "mailbox" / f"{THREAD_ID}.md"]
+    queued = mail_files[0].read_text(encoding="utf-8")
+    assert queued.count(message) == 1
+    assert "pending_operation" not in fleet.read_incarnation()
+
+
 def test_native_send_recovers_observed_response_loss_without_replay_or_duplicate_mail(
         supervisor_home, monkeypatch):
     _seed_native_supervisor(supervisor_home)
