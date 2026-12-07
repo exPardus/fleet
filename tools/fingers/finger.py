@@ -6,12 +6,11 @@ no MCP, no hooks. It exists because Claude Code's per-turn overhead is larger
 than a mechanical edit deserves, and because a model too weak for Claude Code
 can still rename a symbol or add a docstring correctly.
 
-Usage: finger.py --model <openrouter-slug> --dir <workdir> --task <text|@file>
-Env: OPENROUTER_API_KEY (or --key-file, default ~/.config/openrouter/env).
+Usage: finger.py --model <openrouter-slug> --dir <workdir> --task <text|@file> [--api-base URL] [--key-env NAME] [--key-file PATH]
+Env: read from environment variable named by --key-env (default OPENROUTER_API_KEY) or --key-file.
 """
 import argparse, json, os, pathlib, re, subprocess, sys, time, urllib.request
 
-API = "https://openrouter.ai/api/v1/chat/completions"
 TOOLS = [
     {"type": "function", "function": {"name": "list_dir", "description": "List files under a path relative to the working directory.",
       "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": []}}},
@@ -57,22 +56,24 @@ def call_tool(workdir: pathlib.Path, name: str, args: dict, timeout: int) -> str
         return f"ERROR: {type(exc).__name__}: {exc}"
 
 
-def post(body: dict, key: str, timeout: int) -> dict:
-    req = urllib.request.Request(API, data=json.dumps(body).encode(),
+def post(url: str, body: dict, key: str, timeout: int) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
                                  headers={"Authorization": f"Bearer {key}",
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as fh:
         return json.loads(fh.read())
 
 
-def read_key(path: pathlib.Path) -> str:
-    key = os.environ.get("OPENROUTER_API_KEY")
+def read_key(path: pathlib.Path, env_name: str) -> str:
+    key = os.environ.get(env_name)
     if key:
         return key
     text = path.read_text(encoding="utf-8")
-    match = re.search(r"OPENROUTER_API_KEY=(\S+)", text)
+    # Look for env_name=value, where value is non-whitespace
+    pattern = re.compile(rf"{env_name}=(\\S+)")
+    match = pattern.search(text)
     if not match:
-        raise SystemExit(f"no OPENROUTER_API_KEY in {path}")
+        raise SystemExit(f"no {env_name} in {path}")
     return match.group(1)
 
 
@@ -85,6 +86,10 @@ def main() -> int:
     ap.add_argument("--cmd-timeout", type=int, default=120)
     ap.add_argument("--http-timeout", type=int, default=300)
     ap.add_argument("--key-file", default=os.path.expanduser("~/.config/openrouter/env"))
+    ap.add_argument("--api-base", default="https://openrouter.ai/api/v1",
+                    help="Base URL for OpenAI-compatible API (default: https://openrouter.ai/api/v1)")
+    ap.add_argument("--key-env", default="OPENROUTER_API_KEY",
+                    help="Environment variable name for API key (default: OPENROUTER_API_KEY)")
     ap.add_argument("--json", action="store_true", help="print one JSON line instead of prose")
     args = ap.parse_args()
 
@@ -92,7 +97,9 @@ def main() -> int:
     task = args.task
     if task.startswith("@"):
         task = pathlib.Path(task[1:]).read_text(encoding="utf-8")
-    key = read_key(pathlib.Path(args.key_file))
+    key = read_key(pathlib.Path(args.key_file), args.key_env)
+    api_base = args.api_base.rstrip("/")
+    url = f"{api_base}/chat/completions"
 
     messages = [{"role": "system", "content": SYSTEM},
                 {"role": "user", "content": task}]
@@ -100,8 +107,8 @@ def main() -> int:
     while steps < args.max_steps:
         steps += 1
         try:
-            data = post({"model": args.model, "messages": messages, "tools": TOOLS,
-                         "tool_choice": "auto", "max_tokens": 4000}, key, args.http_timeout)
+            data = post(url, {"model": args.model, "messages": messages, "tools": TOOLS,
+                              "tool_choice": "auto", "max_tokens": 4000}, key, args.http_timeout)
         except Exception as exc:
             final = f"HARNESS ERROR: {type(exc).__name__}: {exc}"
             break

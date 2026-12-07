@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bench cheap OpenRouter models on the inventory task through finger.py.
-B=/home/user/projects/fleet/tools/fingers
+B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT=$B/bench-out; mkdir -p "$OUT"
 one() {
   m="$1"; safe=$(echo "$m" | tr '/:' '__'); d="$OUT/$safe"
