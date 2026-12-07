@@ -1,0 +1,6 @@
+[2m2026-09-10T15:39:55.858572Z[0m [31mERROR[0m [2mcodex_core::tools::router[0m[2m:[0m [3merror[0m[2m=[0mapply_patch verification failed: Failed to find expected lines in /home/altai/proga/fleet-w64-initrepo/tests/test_init_home.py:
+# 4. What the verb actually does
+# ---------------------------------------------------------------------------
+
+
+class TestItCreatesAnInitializedHome:

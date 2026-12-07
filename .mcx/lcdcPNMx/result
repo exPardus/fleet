@@ -1,0 +1,8 @@
+Implemented bare `fleet init` creation in cwd without global registration. Resolver unchanged.
+
+- Checks: **171 passed per interpreter** on Python 3.10/3.12; isolated CLI smoke and final docs pins passed.
+- Changed: `bin/fleet.py`, three test files, `docs/SPEC.md`, `docs/PLAN-PROGRESS.md`, report, journal, and logs.
+- [Report and complete path list](/home/altai/proga/fleet-w64-initrepo/docs/lanes/w64-initrepo.md)
+- [Journal](/home/altai/proga/fleet-w64-initrepo/state/journals/w64-initrepo.md)
+
+No implementation blockers. Registration gate drafted, not raised. No real homes-list writes; supervisor commit pending.
