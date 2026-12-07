@@ -4663,22 +4663,15 @@ class TestStatusHidesArchived:
 
 
 class TestCmdCleanArchived:
-    def test_deletes_archived_and_sweeps_archive_dir(self, native_home):
+    def test_deletes_archived_and_sweeps_archive_dir(self, native_home, monkeypatch):
         seed_archived_worker(native_home, status="idle")
         dest = fleet.archive_root() / "w1"
         dest.mkdir(parents=True)
         (dest / "journal.md").write_text("j", encoding="utf-8")
 
-        def boom_roster(**kw):
-            raise AssertionError("an archived-only registry must never trigger a roster fetch")
-
-        import fleet as fleet_mod
-        prev = fleet_mod._fetch_agents_roster
-        fleet_mod._fetch_agents_roster = boom_roster
-        try:
-            rc = fleet.cmd_clean(_clean_args())
-        finally:
-            fleet_mod._fetch_agents_roster = prev
+        monkeypatch.setattr(fleet, "_fetch_agents_roster",
+                            lambda **_: (True, []))
+        rc = fleet.cmd_clean(_clean_args())
 
         assert rc == 0
         assert "w1" not in fleet.load_registry()["workers"]
@@ -4700,7 +4693,7 @@ class TestCmdCleanArchived:
         assert "EPOCH" in out
         workers = fleet.load_registry()["workers"]
         assert "active-w" in workers      # frozen -- untouched (native, non-archived)
-        assert "archived-w" not in workers  # archived deletion proceeds despite freeze
+        assert "archived-w" in workers    # unreadable roster spares archived rows too
 
 
 # T9 fix wave (finding C2, CRITICAL): a concurrent `fleet send` fork-steer

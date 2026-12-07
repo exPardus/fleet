@@ -1011,20 +1011,20 @@ def _quarantine_artifacts() -> list:
 
     RULE 1: unresolved incident, registry present or not. Refuse on presence alone:
     os.rename preserves mtime, so comparing against a recreated registry is unsafe.
-      * `_sweep_husks` (:11930) -- hidden records can still own roster sessions.
-      * `_doctor_check_autoclean` (:12869) -- report a sweep blocked by an artifact.
-      * `_require_claim_holder`'s §9 arm (:16321) -- legacy upgrades need complete records.
+      * `_sweep_husks` (:11956) -- hidden records can still own roster sessions.
+      * `_doctor_check_autoclean` (:12895) -- report a sweep blocked by an artifact.
+      * `_require_claim_holder`'s §9 arm (:16347) -- legacy upgrades need complete records.
 
     RULE 2: absent registry with an artifact means incident, not fresh install.
       * `_acting_worker_identity` (:3740) -- only a fresh absence proves no records;
         healthy reads must still identify workers for the §6.5 gate.
       * `_read_registry_readonly` (:4435) -- expose that distinction to views.
-      * `_doctor_check_registry` (:13119) -- do not grade a renamed-away path readable.
-      * `_identity_abstention_note` (:16195) -- describe the incident-specific absence.
+      * `_doctor_check_registry` (:13145) -- do not grade a renamed-away path readable.
+      * `_identity_abstention_note` (:16221) -- describe the incident-specific absence.
 
     RULE 3: name the artifact after absence has already been classified.
       * `_print_snapshot_table` (:7108) -- render the stale-ok status explanation.
-      * `_tombstone_releasing_body` (:17975) -- render the release explanation.
+      * `_tombstone_releasing_body` (:18001) -- render the release explanation.
     Restore the artifact's contents before removing it to re-arm the readers.
     """
     return _quarantine_artifacts_at(state_dir())
@@ -3722,7 +3722,7 @@ def _acting_worker_identity(sid=None, registry=None) -> dict:
     counts as read; absence with a quarantine artifact does not. A healthy registry
     still answers identity so the §6.5 gate can recognize workers.
     The presence-only refusal that closes it lives in `_require_claim_holder`
-    (`:16321`), because legacy upgrades also require a complete registry.
+    (`:16347`), because legacy upgrades also require a complete registry.
     `load_registry`
     QUARANTINES a corrupt registry -- it RENAMES the file aside (`:1091`) -- and
     must not be used for this read. Corrupt/unreadable state yields unresolved.
@@ -10751,6 +10751,19 @@ def _restore_clean_moves(moved: list[tuple[Path, Path]]) -> None:
                   file=sys.stderr)
 
 
+def _clean_archive_collision_dest(dest_dir: Path, dest_name: str) -> Path:
+    """Choose an unused archive destination for a late-arriving source."""
+    dest = dest_dir / dest_name
+    if not dest.exists():
+        return dest
+    index = 1
+    while True:
+        candidate = dest_dir / f"{dest_name}.late-{index}"
+        if not candidate.exists():
+            return candidate
+        index += 1
+
+
 def _archive_clean_evidence(name: str, sid: str, retired_sids: list = (), *,
                             moved_out: list | None = None,
                             created_out: list | None = None) -> tuple[Path | None, list[Path]]:
@@ -10802,9 +10815,7 @@ def _archive_clean_evidence(name: str, sid: str, retired_sids: list = (), *,
                 continue
             if not src.exists():
                 raise OSError(f"evidence disappeared before move: {src.name}")
-            dest = dest_dir / dest_name
-            if dest.exists():
-                raise OSError(f"archive destination already exists: {dest.name}")
+            dest = _clean_archive_collision_dest(dest_dir, dest_name)
             try:
                 _archive_move(src, dest, name)
             except Exception:
@@ -10930,7 +10941,6 @@ def _clean_spares_released_body_evidence(record, released_by, live_sids) -> bool
 
 
 def _clean_current_sid_is_live(record: dict, roster_entries: list) -> bool:
-    """Whether any current or retired SID still has roster life evidence."""
     for sid in _record_sids(record):
         entry = _roster_entry_for(roster_entries, sid)
         if isinstance(entry, dict) and ("status" in entry or "pid" in entry):
@@ -10961,6 +10971,7 @@ def cmd_clean(args, run=subprocess.run, which=shutil.which) -> int:
     doomed_archived_names = [] if dead_only else list(archived_names)
     if tombstones_only:
         live_names = []
+    roster_guard_names = list(live_names) + list(doomed_archived_names)
 
     # Share one claim snapshot across eligibility/protection decisions.
     claim = read_incarnation()
@@ -10968,12 +10979,12 @@ def cmd_clean(args, run=subprocess.run, which=shutil.which) -> int:
     carriers = [n for n in names
                 if released_by and released_by in _record_sids(before[n])]
 
-    # Fetch the roster once outside the lock for ordinary live candidates or any
-    # released-body carrier, including tombstones whose safe deletion needs it.
+    # Fetch the roster once outside the lock for every row this invocation may
+    # delete, including archived tombstones in default/--tombstones modes.
     roster_entries = []
     roster_ok = False
     epoch_frozen = False
-    if live_names or carriers:
+    if roster_guard_names or carriers:
         roster_ok, payload = _fetch_agents_roster(which=which, run=run)
         roster_entries = payload if roster_ok else []
         if live_names:
@@ -10981,15 +10992,26 @@ def cmd_clean(args, run=subprocess.run, which=shutil.which) -> int:
 
     # None means "the roster is unknown", which SPARES -- see the predicate.
     live_sids = _roster_live_sids(roster_entries) if roster_ok else None
-    current_live_names = {
-        n for n in live_names
+    roster_live_names = {
+        n for n in roster_guard_names
         if roster_ok
         and _clean_current_sid_is_live(before[n], roster_entries)
+    }
+    # An archived row is otherwise an unconditional tombstone deletion. If its
+    # roster cannot be read, fail closed rather than treating unknown as gone.
+    roster_unknown_archived_names = {
+        n for n in doomed_archived_names
+        if not roster_ok
     }
     spared = [n for n in carriers
               if _clean_spares_released_body_evidence(before[n], released_by,
                                                       live_sids)]
-    doomed_archived_names = [n for n in doomed_archived_names if n not in spared]
+    doomed_archived_names = [
+        n for n in doomed_archived_names
+        if n not in spared
+        and n not in roster_live_names
+        and n not in roster_unknown_archived_names
+    ]
 
     after = {}
     if live_names:
@@ -11017,7 +11039,7 @@ def cmd_clean(args, run=subprocess.run, which=shutil.which) -> int:
                 continue  # queued into doomed_now above (unless --dead-only spared it)
             if n not in live_names:
                 continue  # excluded by --tombstones: never probed, never touched
-            if n in current_live_names:
+            if n in roster_live_names:
                 # A sticky dead status cannot override current/retired roster evidence.
                 # Keep the row and every source artifact intact; do not queue it
                 # for the archive/delete transaction below.
@@ -11053,9 +11075,12 @@ def cmd_clean(args, run=subprocess.run, which=shutil.which) -> int:
         print(f"spared {n}: it vouches for released claim "
               f"{claim.get('incarnation_id', '?')} -- {why}; deleting it would "
               f"re-arm the refusal that stops a successor booting (B6)")
-    for n in sorted(current_live_names):
+    for n in sorted(roster_live_names):
         print(f"spared {n}: current or retired session is live in the roster; "
               "clean will not archive or delete it")
+    for n in sorted(roster_unknown_archived_names - set(spared)):
+        print(f"spared {n}: the roster could not be read; clean will not archive "
+              "or delete it")
 
     # Confirm ownership before touching any evidence. A refused caller must leave
     # both the row and every source artifact byte-for-byte unchanged.
@@ -11166,7 +11191,8 @@ def cmd_clean(args, run=subprocess.run, which=shutil.which) -> int:
             print(f"removed {n} (no session id recorded: {sid!r}; "
                   f"sid-keyed files skipped){suffix}")
 
-    if not removed and not spared and not current_live_names and not clean_archive_failures:
+    if (not removed and not spared and not roster_live_names
+            and not roster_unknown_archived_names and not clean_archive_failures):
         print("nothing to clean -- no dead workers")
     return 1 if clean_archive_failures else 0
 
@@ -15214,10 +15240,10 @@ def _releaser_is_roster_live(claim, live_sids: set, registry=None) -> bool:
     callers. _releaser_live_sids owns the tombstone and fork-steer age boundaries.
     The sid union handles forks whose claim still names their earlier session;
     sites that already key on the union (`:3544, :3579, :3609, :3648, :3685,
-    :3747, :3827, :4832, :10269, :10431, :10695, :10924, :10934, :10969,
-    :11224, :11225, :11314, :11324, :11335, :11433, :11956, :15165, :19073, :19074, :19178, :19239, :20646, :22641`).
+    :3747, :3827, :4832, :10269, :10431, :10695, :10935, :10944, :10980,
+    :11250, :11251, :11340, :11350, :11361, :11459, :11982, :15191, :19099, :19100, :19204, :19265, :20672, :22667`).
     No foreign sid enters a record's retired_sids: every writer appends the record's
-    OWN prior sid alone: :8747, :9331, :13446, :21384. This makes union identity
+    OWN prior sid alone: :8747, :9331, :13472, :21410. This makes union identity
     safe; the age boundary distinguishes respawn.
     Missing registry data falls back to the bare sid comparison.
     """
@@ -15935,8 +15961,8 @@ def _supervisor_gate(verb, nonce=None, now=None, send_target=None):
     # Resolve the physical record first, then compare identity against this claim;
     # a moved claim or supervisor-shaped husk does not qualify. Other verbs stay gated.
     # SAFETY INVARIANT: no foreign sid enters retired_sids; each
-    # writer appends that record's OWN prior sid alone (:8747, :9331, :13446,
-    # :21384) -- so union identity cannot make one body answer for another.
+    # writer appends that record's OWN prior sid alone (:8747, :9331, :13472,
+    # :21410) -- so union identity cannot make one body answer for another.
     # Read registry identity without quarantine; unreadable data declines the carve-out.
     if verb == "send" and send_target is not None:
         # `_registry_records_or_none`, NEVER `load_registry`: this gate is read-only.
@@ -15944,7 +15970,7 @@ def _supervisor_gate(verb, nonce=None, now=None, send_target=None):
         # file aside (`:1091`), which is a write. Routing the identity read
         # through the read-only helper preserves evidence.
         # The helper declines unreadable data and
-        # names this gate as its reason (`:15139`).
+        # names this gate as its reason (`:15165`).
         # Unreadable or malformed records provide no holder proof and leave the gate armed.
         _records = _registry_records_or_none()
         _workers = _records.get("workers") if isinstance(_records, dict) else None
@@ -16314,7 +16340,7 @@ def _require_claim_holder(sid_override=None, nonce=None, verb="sup", mint=True, 
         # Require completeness as well as readable identity: a recreated registry may
         # omit live records now held in quarantine. Presence alone blocks upgrade.
         # PRESENCE-ONLY, REGISTRY PRESENT OR NOT, verbatim as _sweep_husks
-        # spells it at `:11927`. Rename preserves mtime, so age ordering cannot prove
+        # spells it at `:11953`. Rename preserves mtime, so age ordering cannot prove
         # that a newer registry restored all quarantined records. Scope this check to
         # legacy upgrade: making the shared identity reader abstain would let a known
         # worker through the earlier worker-turn gate.

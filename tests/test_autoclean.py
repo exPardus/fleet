@@ -549,13 +549,15 @@ class TestCleanTieringSplit:
         seed_worker("idleworker", SID_LIVE, status="idle")
         calls = []
         rc = fleet.cmd_clean(_clean_args(tombstones=True),
-                             run=fake_run_factory([roster_dead(SID_LIVE)], calls=calls),
+                             run=fake_run_factory([roster_dead(SID_TOMB),
+                                                   roster_dead(SID_LIVE)], calls=calls),
                              which=lambda _: "claude")
         assert rc == 0
         workers = fleet.load_registry()["workers"]
         assert "tomb" not in workers and "idleworker" in workers
-        # --tombstones never probes: no roster fetch, no recompute persisted
-        assert not any(len(a) >= 2 and a[1] == "agents" for a in calls)
+        # --tombstones probes archived rows for live-SID protection, but never
+        # recomputes ordinary rows or persists their status.
+        assert any(len(a) >= 2 and a[1] == "agents" for a in calls)
         assert workers["idleworker"]["status"] == "idle"
 
     def test_flags_mutually_exclusive(self):

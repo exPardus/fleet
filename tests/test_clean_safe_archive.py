@@ -147,6 +147,92 @@ def test_clean_dead_only_protects_live_retired_sid(
     assert "spared w1" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("tombstones", [False, True])
+def test_clean_protects_live_archived_rows_in_each_deletion_mode(
+        tmp_path, monkeypatch, capsys, tombstones):
+    monkeypatch.setattr(fleet, "FLEET_HOME", tmp_path)
+    for sub in ("state", "logs", "mailbox"):
+        (tmp_path / sub).mkdir()
+    (tmp_path / "state" / "worker-settings.json").write_text(
+        "{}", encoding="utf-8")
+    monkeypatch.setattr(fleet, "current_caller_session", lambda: None)
+    monkeypatch.setattr(fleet, "_supervisor_gate", lambda *a, **k: None)
+
+    sid = "sid-live-archived"
+    record = fleet.new_worker_record(
+        sid, str(tmp_path), "task", "acceptEdits", dispatch_kind="bg")
+    record.update({"status": "dead", "archived_at": "2026-01-01T00:00:00Z"})
+    fleet.save_registry({"workers": {"w1": record}})
+    archive = fleet.archive_root() / "w1"
+    archive.mkdir(parents=True)
+    (archive / "journal.md").write_text("history", encoding="utf-8")
+    calls = []
+
+    def roster(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{
+                "sessionId": sid, "state": "working", "status": "busy",
+                "pid": 4330,
+            }]),
+            stderr="",
+        )
+
+    assert fleet.cmd_clean(
+        argparse.Namespace(yes=True, dead_only=False, tombstones=tombstones),
+        run=roster, which=lambda _: "claude") == 0
+    assert any(len(argv) >= 2 and argv[1] == "agents" for argv in calls)
+    assert "w1" in fleet.load_registry()["workers"]
+    assert (archive / "journal.md").read_text(encoding="utf-8") == "history"
+    assert "spared w1" in capsys.readouterr().out
+
+
+def test_clean_renames_same_path_late_delivery_into_archive(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(fleet, "FLEET_HOME", tmp_path)
+    for sub in ("state", "logs", "mailbox"):
+        (tmp_path / sub).mkdir()
+    (tmp_path / "state" / "worker-settings.json").write_text(
+        "{}", encoding="utf-8")
+    monkeypatch.setattr(fleet, "current_caller_session", lambda: None)
+    monkeypatch.setattr(fleet, "_supervisor_gate", lambda *a, **k: None)
+
+    sid = "sid-late-recreated"
+    record = fleet.new_worker_record(
+        sid, str(tmp_path), "task", "acceptEdits", dispatch_kind="bg")
+    record["status"] = "dead"
+    fleet.save_registry({"workers": {"w1": record}})
+    mailbox = fleet.mailbox_dir() / f"{sid}.md"
+    mailbox.write_text("first delivery\n", encoding="utf-8")
+    real_archive = fleet._archive_clean_evidence
+    calls = {"count": 0}
+
+    def inject_after_first_archive(*args, **kwargs):
+        result = real_archive(*args, **kwargs)
+        calls["count"] += 1
+        if calls["count"] == 1:
+            mailbox.write_text("late delivery\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(fleet, "_archive_clean_evidence", inject_after_first_archive)
+
+    def roster(argv, **kwargs):
+        return SimpleNamespace(returncode=0, stdout=json.dumps([]), stderr="")
+
+    assert fleet.cmd_clean(
+        argparse.Namespace(yes=True, dead_only=True, tombstones=False),
+        run=roster, which=lambda _: "claude") == 0
+    archive = fleet.archive_root() / "w1"
+    assert (archive / f"{sid}.md").read_text(encoding="utf-8") == (
+        "first delivery\n")
+    late = list(archive.glob(f"{sid}.md.late-*"))
+    assert len(late) == 1
+    assert late[0].read_text(encoding="utf-8") == "late delivery\n"
+    assert not mailbox.exists()
+    assert "w1" not in fleet.load_registry()["workers"]
+
+
 def test_clean_dead_only_archives_native_codex_thread_mail_and_claim(
         tmp_path, monkeypatch):
     monkeypatch.setattr(fleet, "FLEET_HOME", tmp_path)
