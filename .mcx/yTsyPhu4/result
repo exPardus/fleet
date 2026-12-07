@@ -1,0 +1,8 @@
+Fixed both release and handoff: `_reap_protection` now vetoes the caller’s SID union and overlapping ownership across archive, resume, and husk cleanup.
+
+- Original failing test unchanged.
+- **85 required tests + 152 auxiliary tests passed on each of Python 3.10 and 3.12.**
+- Changed: `bin/fleet.py`, lifecycle tests, SPEC, autoclean spec, PLAN-PROGRESS, and appended report.
+- [Full PATH LIST and logs](/home/altai/proga/fleet-w64-reap/docs/lanes/w64-reap.md).
+
+No blockers, commits, or live mutations. Supervisor owns commit and merged-tree floor.

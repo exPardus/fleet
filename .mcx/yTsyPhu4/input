@@ -1,0 +1,42 @@
+You are an mcx WORKER, not a coordinator. Complete the supplied task.
+You may spawn native Codex subagents with your model/effort; Astra requires an
+explicit user request. Do not launch independent workers via mcx spawn, mcx steer,
+or Codex/Claude CLI. Your subagents must follow the same restriction.
+Keep MCX_WORKER=1. Collect and close subagents, then finish; do not wait for work.
+Return a concise outcome, changed file paths, checks/results, and blockers.
+Keep full logs in files. These rules survive resume and compaction.
+
+Task from parent:
+MERGED-TREE FLOOR CAUGHT A REAL REGRESSION IN YOUR LANE. Fix it in this worktree; the supervisor will commit and re-run the floor.
+
+DONE means: `tests/test_sup_release_tombstone.py::TestReleaseTombstonesItsOwnRecord::test_an_AMBIGUOUS_identity_tombstones_nothing` passes without weakening that test's intent, no other test in the file or in `tests/test_lifecycle_reap.py` regresses, and you state in one line which protection you added and why it is the right layer.
+
+## The failure, reproduced on the merged tree at 53b62d6, python 3.10
+
+    assert _release(nonce=value) == 0
+>   assert _untouched()
+E   assert False
+
+stdout:  `reaped: 1 rows`
+stderr:  `fleet: sup-release: registry identity is AMBIGUOUS for sid sid-releaser (sup|inc-old|boot, twin) -- NOT tombstoning any of them, because guessing would retire another body's record. Claim inc-old IS released; ...`
+stderr:  `fleet: sup|inc-old|boot: rm sid-rele... gone`
+
+Read those three lines together. **`sup-release` correctly REFUSED to tombstone an ambiguous identity — and then your reap pass, running immediately after, removed one of the very records it refused to touch.** The refusal's own words are *"guessing would retire another body's record"*. The reap pass guesses.
+
+## Where I believe the hole is — verify before you trust me
+
+`_reap_protection` protects a supervisor-shaped row only when `_record_is_supervisor_claim_holder(...)` is True or None, or when the claim is NOT released and the name carries the current incarnation. **After `sup-release` the claim state IS `released`**, so both arms fall through; `_reap_eligible` then reaches `if _record_is_supervisor_claim_holder(record, claim=claim) is False: return True, "predecessor-supervisor"` and the just-released body's own rows — ambiguous twins included — read as reapable predecessors.
+
+So there are plausibly TWO defects, and I want your judgement on whether they are one or two:
+1. **The caller's own record is reaped by the pass that runs on its own stand-down.** A body releasing its claim is not its own predecessor.
+2. **An AMBIGUOUS identity is resolved by the reaper by guessing**, which is precisely what the release path refuses to do. Whatever ambiguity signal `sup-release` computes must veto the reap for every record in the ambiguous set, not just for tombstoning.
+
+Fix at the layer that makes BOTH safe. My instinct is a whole-row veto in `_reap_protection` — the caller's own sid union, and any record whose identity resolution is ambiguous — rather than a special case inside the release verb, because `sup-handoff-complete` runs the same pass and can reach the same shape. **Check whether handoff-complete has this hole too and say so either way; if it does, fix it in the same place.**
+
+## Constraints unchanged
+- Same fence: this worktree only, no live fleet mutation, no `sup-boot` against the live home, no git commit — hand me the PATH LIST.
+- Targeted tests only, 3.10 AND 3.12: at minimum `tests/test_sup_release_tombstone.py` and `tests/test_lifecycle_reap.py`. State the counts.
+- If the honest fix changes the reap CRITERION as documented in `docs/SPEC.md` / `docs/specs/autoclean.md` / your report, update those in the same pass and list them.
+- Append a short section to `docs/lanes/w64-reap.md` recording this regression and its cause. Do not rewrite the report; append.
+
+**Do not weaken the failing test to make it pass.** It is pinning the one thing this mechanism must never do.
