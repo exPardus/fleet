@@ -1,0 +1,8 @@
+Implemented the opt-in existing-body wake, 15-minute retry state, and unchanged C watchdog.
+
+- Keeper tests: **222 passed, 1 skipped** on both Python 3.10 and 3.12.
+- Docs checks: **4 passed** per interpreter; diff check clean.
+- Changed: [keeper code](/home/altai/proga/fleet-w64-waker/bin/fleet_keeper.py), [tests](/home/altai/proga/fleet-w64-waker/tests/test_keeper_wake.py), owning docs, unit templates, and [installation recipe](/home/altai/proga/fleet-w64-waker/docs/operator/keeper-wake.md).
+- Blocker: real delivery/model-turn and plan-limit acceptance remain unmeasured; sandbox denies Unix sockets.
+
+[Report with complete PATH LIST](/home/altai/proga/fleet-w64-waker/docs/lanes/w64-waker.md). Journal and full logs retained. Changes are uncommitted.
