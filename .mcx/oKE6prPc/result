@@ -1,0 +1,5 @@
+Completed [audit report](/home/altai/proga/fleet-w64-rituals/docs/lanes/w64-rituals-audit.md): one table, 220 rows—167 CODE, 53 MODEL. Both batches covered; additional ritual surfaces separated.
+
+Checks passed: table/contracts, DONE pin, whitespace, file fence.
+
+Historical tool-call costs remain `UNMEASURED`. Only the report changed; work log is embedded there. No commit performed—supervisor must commit.

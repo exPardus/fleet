@@ -1,0 +1,100 @@
+You are an mcx WORKER, not a coordinator. Complete the supplied task.
+You may spawn native Codex subagents with your model/effort; Astra requires an
+explicit user request. Do not launch independent workers via mcx spawn, mcx steer,
+or Codex/Claude CLI. Your subagents must follow the same restriction.
+Keep MCX_WORKER=1. Collect and close subagents, then finish; do not wait for work.
+Return a concise outcome, changed file paths, checks/results, and blockers.
+Keep full logs in files. These rules survive resume and compaction.
+
+Task from parent:
+You are fleet lane worker `w64-rituals`, running in /home/altai/proga/fleet-w64-rituals. Your brief follows. Follow it exactly. Journal at /home/altai/proga/fleet-w64-rituals/state/journals/w64-rituals.md (inside YOUR worktree); report at /home/altai/proga/fleet-w64-rituals/docs/lanes/w64-rituals-audit.md.
+
+# Lane w64-rituals — classify EVERY ritual step CODE or MODEL, in one table
+
+DONE means: every ritual step in `skills/fleet/supervisor.md`, `supervisor/briefs/server-standing.md`
+and `docs/operator/server-interface-profile.md` appears as one row in a single table in
+`docs/lanes/w64-rituals-audit.md`, classified **CODE** or **MODEL**; every CODE row names the verb or
+script that should perform it (existing verb, or a proposed name with its inputs and its one-line
+output); every MODEL row carries one line of justification; and the table ends with a MEASURED
+turn-cost column. **That report must itself carry a `DONE means:` line immediately after its title.**
+
+**Model:** `gpt-6-astra`, effort `high`. You are a Codex worker (`mcx`).
+**Worktree:** `/home/altai/proga/fleet-w64-rituals`, branch `w64/rituals-audit` at `ef35df1`.
+**This is a DOCS-ONLY lane.** Do not edit `bin/`, `tests/`, or any file outside
+`docs/lanes/w64-rituals-audit.md` — three other lanes are live this wave and two of them are editing
+`bin/fleet.py` and `bin/fleet_keeper.py`. If your audit concludes a code file is wrong, that is a ROW
+IN YOUR TABLE, not an edit.
+
+**Fence:** write only inside your worktree. Do NOT write to `/home/altai/proga/fleet` (the LIVE fleet
+home) or any other project under `/home/altai/proga/`. You may READ the live repo freely.
+
+## THE SANDBOX
+**You cannot commit** — the sandbox makes git metadata read-only. End your report with a PATH LIST;
+the supervisor commits on your behalf. No `git add/commit/push`.
+
+## The directive
+Operator, verbatim: *"optimize the hell out of all the rituals and stuff, everything that can be
+handled by scripts and code should not be done by the harness or model."*
+
+Why it is urgent, MEASURED: every hand-run ritual step costs supervisor and interface turns on the
+Claude plan (**77% used, resets 2026-09-15**) and gets skipped or done wrong under pressure — the 12
+unreaped corpses that preceded the 15:18Z OOM, the 0-for-30 autoclean, and hand-typed THROUGHPUT
+lines carrying **three different numbers for wave 63**.
+
+## The classification rule (operator's, binding)
+> A step is **CODE** when its inputs are files, git, the registry or the roster and its output is
+> deterministic. A step is **MODEL** only when it needs judgement on content (what to dispatch, how
+> to review a diff, what an operator gate means). **Default is CODE**; MODEL needs one line of
+> justification.
+
+Apply it strictly. A step that is *mostly* mechanical with a judgement seam gets SPLIT into two rows,
+not filed under MODEL — naming that seam precisely is the most valuable thing this audit produces.
+
+## Table shape
+One table, one row per step, these columns:
+`ritual file` | `step (verbatim or tight paraphrase)` | `CODE / MODEL` | `verb or script` |
+`exists? (shipped / proposed / partial)` | `MEASURED turn cost today` | `note`
+
+**The turn-cost column is a measurement, not a guess.** Count the Bash/tool calls the step actually
+took in the last three supervisor generations. The transcripts are not available to you, so measure
+what IS: `supervisor/JOURNAL.md` and `supervisor/journal-history/2026-07-to-09.md` record what each
+wave did, and `docs/lanes/*.md` record what each lane did. Where you cannot measure, write
+`UNMEASURED` — **never a plausible integer.** (A prior lane's lesson: the most dangerous replacement
+is the one whose failure mode returns a plausible integer.)
+
+## Already decided — do not re-derive, just place these rows
+The operator's first batch is already named. Your table must contain a row for each, marked
+`proposed`, and your audit says whether the batch is complete:
+1. `fleet wave-close` — reap pass, floor once per interpreter from a fresh `git clone --no-local`,
+   THROUGHPUT computed from `git diff --numstat <base>..HEAD` (bin/tests/docs/journal buckets, worker
+   counts from the registry, Claude tokens from the roster), prepend to `docs/CHANGELOG.md` and
+   `supervisor/JOURNAL.md`, refresh derivable progress rows, commit, push with the 3-retry rule, and
+   type the THROUGHPUT line into `work:fleet` via the sup-notify path. The supervisor supplies only
+   the base sha and the CHANGELOG sentences.
+2. `fleet sup-boot` extensions — reap pass, memory check (`free -m`, the 1.5 GB floor, the 3-lane
+   ceiling), the mechanical part of the inbox drain, and the docs-currency check, all printed in the
+   bundle. **Lane `w64-reap` is building the reap half RIGHT NOW** — read its brief at
+   `/home/altai/proga/fleet/state/tasks/lens/w64-reap.md`, mark that half `in flight`, and do not
+   propose a colliding design.
+3. `fleet sup-guard` — the interface's two-live-body guard as a verb: claim state, sid union, roster
+   pids, handoff in flight, HANDSHAKE, and a single verdict line `DISPATCH` / `WAKE <name>` /
+   `PAGE <reason>`, with `--do` to execute it.
+4. `fleet interface-register` — pane registration (`tmux rename-window fleet`, `state/interface-pane`)
+   as one idempotent verb.
+5. Journal board roll (3 checkpoints live, the rest to `journal-history`) — a verb, called inside
+   `wave-close` and `sup-checkpoint`.
+
+**Second batch, to be placed but not designed in depth:** keeper pages carrying the guard verdict;
+the daily 09:00 Almaty gate docket generated from `docs/OPERATOR-GATES.md` by a timer rather than by
+the interface; lesson-folding skeletons; handoff bundle assembly.
+
+## Where I expect to be wrong
+That the three named files are the whole ritual surface. They are what the operator named; if a
+ritual step lives somewhere else that these three only point at (`docs/lanes/BRIEF-TEMPLATE.md`,
+`playbooks/campaign-template.md`, the keeper's own tick), **say so and audit it too** — but keep
+those rows in a clearly separate section so the operator can see what was asked for and what was
+found.
+
+## Docs currency (binding, `CLAUDE.md`)
+This lane changes no described behaviour, so its commit carries `Docs: n/a -- <why>`. Give the
+supervisor that reason line in your report.
